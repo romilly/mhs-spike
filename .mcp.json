@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "device-connect": {
+      "command": "venv/bin/python",
+      "args": ["-m", "device_connect_agent_tools.mcp"],
+      "env": {
+        "DEVICE_CONNECT_ALLOW_INSECURE": "true",
+        "ZENOH_CONNECT": "tcp/lazymk4.local:7447",
+        "DEVICE_CONNECT_DISCOVERY_MODE": "d2d"
+      }
+    }
+  }
+}
