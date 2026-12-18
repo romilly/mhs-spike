@@ -1,4 +1,5 @@
-# Production dependencies
-# Add your dependencies here
-
-# Development dependencies are in requirements-test.txt
+# Device Connect agent tools with the MCP bridge
+device-connect-agent-tools[mcp]
+# The bridge needs the mcp 1.x low-level API; see docs/lazydoro-device-connect.md
+fastmcp==3.4.16
+mcp==1.30.0
