@@ -9,6 +9,11 @@ the Device Connect MCP bridge. See
 [docs/lazydoro-device-connect.md](docs/lazydoro-device-connect.md) for what was built,
 how to set it up, and the problems we hit along the way.
 
+The second experiment, in [pico/](pico/README.md), is `dc_pico`: a small C library on
+zenoh-pico that makes a Raspberry Pi Pico 2 W a Device Connect device. It is tested on
+Linux against the real Device Connect packages and the MCP bridge. Its Pico 2 W demo
+firmware builds but hasn't been run on a board yet.
+
 ## Installation
 
 ```bash
