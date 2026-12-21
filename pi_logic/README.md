@@ -1,136 +1,176 @@
-# pi_logic: a Pi Zero 2 W logic analyzer that Claude can drive
+# pi_logic: a logic analyzer that Claude can drive
 
-`pi_logic` turns a Raspberry Pi Zero 2 W into an 8-channel logic analyzer. DMA copies the
-GPIO level register into a ring buffer at a steady rate (up to 1 MHz). Python, calling the
-C code through `ctypes`, sets triggers, watches the ring, and cuts out the window around
-the trigger. A Device Connect driver makes the analyzer discoverable, so Claude can
-configure it, arm triggers and read captures through the Device Connect MCP bridge (see
-[../docs/lazydoro-device-connect.md](../docs/lazydoro-device-connect.md) for the bridge).
+`pi_logic` is an 8-channel logic analyzer built from a Raspberry Pi Pico W and a Raspberry
+Pi Zero 2 W. The Pico samples by PIO and DMA, with no jitter, at up to 25 MHz into a 128 KB
+ring and runs the trigger engine. The Pi talks to it over USB and runs a Device Connect
+driver, so Claude can discover the analyzer, configure it, set triggers and read captures
+through the Device Connect MCP bridge (see
+[../docs/lazydoro-device-connect.md](../docs/lazydoro-device-connect.md)).
 
-**Status:** the trigger, ring and capture logic, the output formats and the Device Connect
-driver are tested on Linux with a fake sampler. The DMA code (`c/la_dma.c`) builds but has
-not yet been run on a Pi. Start with `python -m pi_logic.check` (below).
+Without a Pico, the Pi can also sample by itself, using its own DMA (`--direct`). That path
+manages 1 MHz and has more jitter.
 
-## How it works
+**Status:** the trigger engine, the Pico's command protocol and the Pi side are tested on
+Linux (98 tests). Those tests include the firmware's session code, built for Linux with a
+simulated signal. The Pico firmware builds (`pi_logic_pico.uf2`), but neither it nor the
+Pi DMA code has run on hardware yet.
+
+## Architecture
 
 ```
-GPIO pins ──► GPLEV0 ──DMA──► ring of 32-bit words (uncached, from the VideoCore mailbox)
-                ▲                     │
-     PWM FIFO DREQ paces each sample   │  la_find_trigger / la_pack  (C, via ctypes)
-                                      ▼
-                         LogicAnalyzer.poll()  (Python thread, every 2 ms)
-                                      │
-                         Capture: 1 byte per sample, bit n = channel n
-                                      │
-                         LogicAnalyzerDriver  ──Device Connect──►  MCP bridge  ──►  Claude
+ signals ─► Pico W (RP2040)                              Pi Zero 2 W
+            PIO: in pins, 8  ──DMA──► 128 KB ring         PicoLink (USB serial)
+            2nd DMA channel restarts the ring             PicoAnalyzer
+            lt_session: commands + trigger engine ─USB─►  LogicAnalyzerDriver ─Device Connect─► MCP bridge ─► Claude
 ```
 
-- **Capture (C, `c/la_dma.c`).** Two DMA control blocks per sample. The first writes a
-  dummy word into the PWM FIFO and waits for the PWM DREQ, so the PWM clock sets the pace
-  (PLLD 500 MHz / 50 = 10 MHz, one FIFO word per `range` clocks). The second copies
-  `GPLEV0` into the next ring slot. The last block links to the first, so the ring runs
-  until stopped. The write position comes from the channel's `CONBLK_AD` register.
-- **Trigger search and packing (C, `c/la_core.c`).** Hardware-free functions that pack raw
-  GPIO words into channel bits and search a ring range for a trigger. They run at C speed,
-  and they are what the tests exercise.
-- **Control (Python, `src/pi_logic/analyzer.py`).** Follows the DMA write position, scans
-  new samples for the trigger, waits for the post-trigger samples, stops the DMA and copies
-  the window out. It reports overruns and timeouts instead of returning bad data.
-- **Agent interface (Python, `src/pi_logic/driver.py`).** Device Connect RPCs and events.
+| Path | What it is |
+|---|---|
+| `c/lt_trigger.[ch]` | Trigger engine: patterns, edges, sequences, counts, pulse width. Shared by the Pico and the Pi |
+| `c/lt_rle.[ch]` | Run-length encoding for sending captures over USB |
+| `c/lt_session.[ch]` | The front end's JSON-lines protocol and capture state machine, over a small hardware interface |
+| `pico/` | Pico W firmware: PIO program, DMA ring, USB. Uses `lt_session` |
+| `sim/sim_main.c` | `lt_session` on Linux with a simulated signal, for the tests |
+| `c/la_core.[ch]`, `c/la_dma.[ch]` | Pi-only DMA sampler (`--direct`) |
+| `src/pi_logic/` | Python: `pico_link`, `pico_analyzer`, `analyzer` (direct), `trigger`, `formats`, `driver`, `runner`, `check` |
+
+**Capture on the Pico.** The PIO program is a single instruction, `in pins, 8`, run every
+`clkdiv` system clocks: 125 MHz / 5 = 25 MHz at most, and always a whole divider, so
+there is no fractional jitter. Autopush packs four samples per word. DMA writes words into
+the ring. At the end of the ring it chains to a second channel, which writes the ring's start
+address into the first channel's trigger register, so sampling never stops or gaps. A
+lap-counting interrupt keeps the sample count exact.
+
+**Triggers.** The main loop feeds new samples to the trigger engine. The engine skips
+runs of identical samples cheaply, so its speed depends on how busy the signals are, not on
+the sample rate. It finds the exact trigger sample. If it falls more than a ring behind, or
+the capture window is overwritten before sampling stops, the capture fails with an
+overrun message instead of returning bad data.
+
+## Triggers
+
+A simple trigger is one character per channel, channel 0 first: `x` any, `0` low, `1` high,
+`r` rising, `f` falling, `e` either edge. `"xf1"` fires when channel 1 falls while channel 2
+is high. `""` fires at once.
+
+A complex trigger is a list of up to four stages, each a `match` or a `pulse`:
+
+```json
+[{"match": "f"}, {"match": "xf", "within_us": 5}]
+```
+fires when channel 1 falls within 5 µs after channel 0 falls.
+
+```json
+[{"pulse": {"channel": 0, "level": 1, "max_us": 1}}]
+```
+fires on a glitch: a high pulse on channel 0 of at most 1 µs.
+
+```json
+[{"pulse": {"channel": 2, "level": 0, "min_us": 8.5, "max_us": 8.9, "outside": true}}]
+```
+fires on a timing violation: a low pulse that is not 8.5 to 8.9 µs long.
+
+```json
+[{"match": "r", "count": 9}]
+```
+fires on the ninth rising edge of channel 0.
+
+Every stage can have `count` (hits needed) and, after the first, `within_us`. If a
+stage isn't done within that deadline after the previous one, the sequence starts again.
+A `match` stage hits when its condition becomes true. A `pulse` stage hits at the edge that
+ends the pulse. Each stage only looks at samples after the previous stage completed.
 
 ## Device Connect interface
 
-Device type `logic_analyzer`, labels `category: [instrument, sensor]`, `modality: logic`.
-The device id defaults to `<hostname>-logic`.
+Device type `logic_analyzer`, labels `category: [instrument, sensor]`, `modality: logic`,
+device id `<hostname>-logic`.
 
 | RPC | What it does |
 |---|---|
-| `get_config()` | Pin map, requested and actual sample rate, buffer size, largest capture |
-| `configure(pins, sample_rate_hz, buffer_samples)` | Only while idle. Defaults: GPIO 20–27, 1 MHz, 65536 samples |
-| `arm(trigger, pre_samples, post_samples, timeout_s)` | Start sampling and wait for the trigger |
+| `get_config()` | Front end, pins, requested and actual rate, max rate, ring size, largest capture |
+| `configure(pins, sample_rate_hz)` | Only while idle. With a Pico, pins are consecutive (default GP2–GP9) and the rate is up to 25 MHz (default 10 MHz) |
+| `arm(trigger \| stages, pre_samples, post_samples, timeout_s)` | Start sampling and wait for the trigger |
 | `run()` / `snapshot(samples, format)` | Sample continuously, then grab the latest samples |
-| `stop()` | Stop sampling; a finished capture is kept |
-| `get_status()` | `idle`, `running`, `armed` or `triggered`, plus the last error |
+| `stop()` | Stop; a finished capture is kept |
+| `get_status()` | `idle`, `running`, `armed` or `triggered`, the trigger stage reached, the last error |
 | `get_capture(format, start, count, channels, max_edges, width)` | Read the last capture |
 
 Events: `capture_complete(samples, trigger_index, sample_rate_hz)` and
 `capture_failed(reason)`.
 
-**Triggers** are one character per channel, channel 0 first: `x` any, `0` low, `1` high,
-`r` rising, `f` falling. `"r"` fires when channel 0 rises; `"xf1"` fires when channel 1
-falls while channel 2 is high; `""` fires at once. Triggers are only looked for once
-`pre_samples` samples are in, so the pre-trigger part of a capture is always real data.
+Capture formats, with times in µs from the trigger:
 
-**Capture formats**, all with times in µs from the trigger (negative before it):
+- `summary` gives per-channel levels, transitions, time spent high, frequency and the
+  shortest pulse.
+- `edges` gives edge times per channel.
+- `text` gives a drawn timeline.
+- `raw` gives base64 bytes, with bit n = channel n.
 
-- `summary`: per channel, the initial and final level, number of transitions, fraction of
-  time high, frequency from the rising edges, and the shortest pulse. Start here.
-- `edges`: per channel, the initial level and the times of each edge (levels alternate),
-  capped at `max_edges`.
-- `text`: a drawn timeline, `-` high, `_` low, `|` one or more edges in that column, with
-  a `^ trigger` marker.
-- `raw`: the bytes, base64, one byte per sample.
+## Pico ↔ Pi protocol
 
-A typical session from Claude: `configure(pins=[17, 27], sample_rate_hz=200000)`, then
-`arm(trigger="f", pre_samples=1000, post_samples=20000, timeout_s=10)`, wait for
-`capture_complete` (or poll `get_status`), then `get_capture(format="summary")` followed by
-`get_capture(format="edges", start=..., count=...)` to zoom in.
+JSON lines over USB CDC. The full list is in `c/lt_session.h`. Triggers go over the wire
+in samples, and the Pi converts µs using the actual rate. `read` returns a header line with
+`"bytes": M` followed by M bytes of RLE data: a sample byte, then the run length as a
+LEB128 varint.
 
-## On the Pi
+## Hardware
 
-Inputs are **3.3 V only**. Do not connect 5 V signals without a level shifter, and share
-ground with the circuit under test.
+- **Pico W:** probe inputs on GP2–GP9 by default, any 8 consecutive GPIOs up to GP15–GP22
+  (GP23–25 belong to the wireless chip). Inputs are **3.3 V only**; put a 74LVC245 (or
+  similar 5 V tolerant buffer) and series resistors in front if you probe 5 V logic. Share
+  ground with the circuit under test.
+- **Link:** a USB cable from the Pico to the Pi Zero 2 W's data port (the inner micro-USB,
+  through an OTG adapter). The Pico then shows up as `/dev/ttyACM0`, and the Pi powers it.
+
+## Setting up
+
+Flash the Pico: hold BOOTSEL, plug it in, and copy `pi_logic_pico.uf2` onto the drive
+that appears. To build the firmware yourself:
 
 ```bash
-sudo apt install build-essential
-cd ~/git/active/mhs-spike/pi_logic
-make                                  # builds src/pi_logic/liblogic.so
-~/.venv/bin/pip install -e '.[dc]'    # or uv pip install, in the Device Connect venv
-sudo ~/.venv/bin/python -m pi_logic.check --rate 1000000
+export PICO_SDK_PATH=~/pico-sdk          # pico-sdk 2.x
+cmake -S pi_logic/pico -B build/pico && cmake --build build/pico
 ```
 
-`check` samples for a second, prints the requested and measured sample rates, and shows a
-summary and timeline of each channel. Wire a known signal to GPIO 20 (for example a PWM
-output from another pin) to see it.
-
-Then run the analyzer as a Device Connect device:
+On the Pi:
 
 ```bash
-sudo ZENOH_LISTEN=tcp/0.0.0.0:7447 DEVICE_CONNECT_ALLOW_INSECURE=true \
+cd ~/git/active/mhs-spike/pi_logic
+make                                       # builds the C library used through ctypes
+~/.venv/bin/pip install -e '.[dc,pico]'    # or uv pip install
+~/.venv/bin/python -m pi_logic.check       # Pico info, channel summary and timeline
+```
+
+Run it as a Device Connect device:
+
+```bash
+ZENOH_LISTEN=tcp/0.0.0.0:7447 DEVICE_CONNECT_ALLOW_INSECURE=true \
     ~/.venv/bin/python -m pi_logic.runner --location bench
 ```
 
-`scripts/pi-logic.service` is a systemd unit for the same thing. On the workstation, point
-an MCP bridge at it the way `.mcp.json` does for lazydoro, with
-`ZENOH_CONNECT=tcp/<pi-hostname>.local:7447`.
+`scripts/pi-logic.service` is a systemd unit for this. Add `--direct` to use the Pi's own
+DMA. That needs root, and see the notes below. On the workstation, point an MCP bridge
+at the Pi with `ZENOH_CONNECT=tcp/<pi-hostname>.local:7447`, as `.mcp.json` does for
+lazydoro.
 
-### Things that may need adjusting on real hardware
+### Notes on the Pi-only DMA path (`--direct`)
 
-- **Root.** `/dev/mem` and `/dev/vcio` need it.
-- **PWM is taken over.** Analogue audio uses the PWM, so set `dtparam=audio=off` in
-  `/boot/firmware/config.txt` if audio is on. PWM pins are not driven; only the clock and
-  FIFO are used.
-- **DMA channel.** The default is 10, which other DMA projects use safely on the BCM2837.
-  If the kernel or another program uses it, pick another with `--dma-channel`.
-- **Memory.** Each sample needs 68 bytes of VideoCore memory (two 32-byte control blocks
-  and the 4-byte sample), so the default 65536-sample ring takes about 4.3 MB. If the
-  mailbox refuses, use a smaller buffer or raise `gpu_mem`.
-- **Rate.** The design follows pigpio's DMA sampling, which manages 1 µs. The first ~16
-  samples after a start come quickly while the PWM FIFO fills, so they are not evenly
-  spaced; this only affects the start of the ring.
-- **Poll latency.** The ring holds `buffer_samples / rate` seconds (65 ms at 1 MHz). The
-  capture window can use 7/8 of the ring, leaving the rest as slack for the Python poller.
-  If the poller falls behind, the capture fails with an overrun message instead of
-  returning damaged data.
+This path paces a chain of DMA control blocks with the PWM FIFO, the way pigpio does, up
+to 1 MHz on any 8 GPIOs (default 20–27). It needs root for `/dev/mem` and `/dev/vcio`. It
+also needs audio off (`dtparam=audio=off`), because it uses the PWM. It uses DMA channel 10
+(`--dma-channel`), and about 4.3 MB of VideoCore memory for the default 65,536-sample ring.
 
 ## Development
 
-Tests run on any Linux host, without a Pi. They build the library with `make` first.
+Tests run on any Linux host. They build the C library and the simulator with `make` first.
 
 ```bash
 cd pi_logic
-pip install -e '.[dc,test]'
+pip install -e '.[dc,pico,test]'
 pytest
 ```
 
-The driver tests are skipped when `device-connect-edge` is not installed.
+## Not done yet
+
+Web GUI, protocol decoding (for example with `libsigrokdecode`), pattern generation and
+fault injection on spare PIO state machines, and stimulus safety interlocks.

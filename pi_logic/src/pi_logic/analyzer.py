@@ -13,7 +13,7 @@ from typing import Callable, List, Optional
 
 from pi_logic import clib
 from pi_logic.timing import MAX_RATE_HZ, MIN_RATE_HZ, pacing
-from pi_logic.trigger import parse_trigger
+from pi_logic.trigger import describe, to_ctrigger, to_wire
 
 DEFAULT_PINS = [20, 21, 22, 23, 24, 25, 26, 27]
 DEFAULT_RATE_HZ = 1_000_000
@@ -31,6 +31,7 @@ class Capture:
     pins: List[int]
     trigger_index: Optional[int]
     trigger: str = ''
+    source: str = 'pi-dma'
     captured_at: float = field(default_factory=time.time)
 
     @property
@@ -120,7 +121,10 @@ class LogicAnalyzer:
         with self._lock:
             if self.state not in (IDLE, RUNNING):
                 raise LogicAnalyzerError(f'already {self.state}; stop first')
-            t = parse_trigger(trigger, len(self.pins))
+            try:
+                wire = to_wire(trigger, len(self.pins), self.actual_rate_hz)
+            except ValueError as e:
+                raise LogicAnalyzerError(str(e)) from None
             if pre_samples is None:
                 pre_samples = self.max_capture_samples // 10
             if post_samples is None:
@@ -130,7 +134,8 @@ class LogicAnalyzer:
             if pre_samples + post_samples + 1 > self.max_capture_samples:
                 raise LogicAnalyzerError(
                     f'pre_samples + post_samples + 1 must be <= {self.max_capture_samples}')
-            self._trigger, self._trigger_spec = t, trigger or ''
+            self._engine = clib.Engine(to_ctrigger(wire, len(self.pins)), int(pre_samples))
+            self._trigger_spec = describe(trigger or '')
             self._pre, self._post = int(pre_samples), int(post_samples)
             self._timeout = timeout_s
             self._start_sampler()
@@ -138,7 +143,6 @@ class LogicAnalyzer:
             self._total = 0
             self._last_pos = 0
             self._scanned = self._pre
-            self._prev = None
             self._trigger_at = None
             self.last_error = None
             self.state = ARMED
@@ -244,18 +248,12 @@ class LogicAnalyzer:
         n = self.buffer_samples
         if self._total <= self._scanned:
             return
-        if self._prev is None:
-            first = self._scanned - 1 if self._scanned > 0 else 0
-            self._prev = clib.lib.la_pack_word(self._sampler.ring[first % n],
-                                               clib.pins_array(self.pins), len(self.pins))
         count = self._total - self._scanned
-        offset, last = clib.find_trigger(self._sampler.ring, n, self._scanned % n, count,
-                                         self.pins, self._trigger, self._prev)
-        if offset is None:
-            self._scanned = self._total
-            self._prev = last
-        else:
-            self._trigger_at = self._scanned + offset
+        chunk = clib.pack(self._sampler.ring, n, self._scanned % n, count, self.pins)
+        fired = self._engine.feed(chunk)
+        self._scanned = self._total
+        if fired is not None:
+            self._trigger_at = fired
             self.state = TRIGGERED
 
     def _finish(self):

@@ -2,13 +2,13 @@
 agent such as Claude configure it, set triggers and read captures."""
 import asyncio
 import logging
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 from device_connect_edge.drivers import DeviceDriver, emit, rpc
 from device_connect_edge.types import DeviceIdentity, DeviceStatus
 
 from pi_logic import formats
-from pi_logic.analyzer import LogicAnalyzer, LogicAnalyzerError
+from pi_logic.analyzer import LogicAnalyzerError
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ def _error(e):
 
 
 class LogicAnalyzerDriver(DeviceDriver):
-    """Up to 8 channels of GPIO captured by DMA on a Raspberry Pi Zero 2 W."""
+    """Up to 8 logic channels, sampled by a Pico front end (or by the Pi's own DMA)."""
 
     device_type = 'logic_analyzer'
     labels = {
@@ -31,7 +31,7 @@ class LogicAnalyzerDriver(DeviceDriver):
         'modality': 'logic',
     }
 
-    def __init__(self, analyzer: LogicAnalyzer, location: str = 'bench'):
+    def __init__(self, analyzer, location: str = 'bench'):
         super().__init__()
         self.analyzer = analyzer
         self.location = location
@@ -46,8 +46,8 @@ class LogicAnalyzerDriver(DeviceDriver):
             device_type=self.device_type,
             manufacturer='romilly',
             model='pi_logic on Pi Zero 2 W',
-            description='8-channel logic analyzer: GPIO levels sampled by DMA into a ring buffer, '
-                        'with pattern and edge triggers',
+            description='8-channel logic analyzer: a Pico samples by PIO and DMA into a ring '
+                        'buffer, with pattern, edge, sequence and pulse-width triggers',
         )
 
     @property
@@ -72,12 +72,12 @@ class LogicAnalyzerDriver(DeviceDriver):
     async def configure(self, pins: Optional[List[int]] = None,
                         sample_rate_hz: Optional[int] = None,
                         buffer_samples: Optional[int] = None) -> dict:
-        """Choose pins, sample rate and ring size. Only while idle.
+        """Choose pins and sample rate. Only while idle. get_config shows the limits.
 
         Args:
-            pins: BCM GPIO numbers for channels 0 upwards, 1 to 8 of them
-            sample_rate_hz: Samples per second, 1 to 1000000
-            buffer_samples: Ring buffer length in samples, 1024 to 262144
+            pins: GPIO numbers for channels 0 upwards, 1 to 8 of them; consecutive with a Pico front end
+            sample_rate_hz: Samples per second, up to max_rate_hz from get_config (25 MHz on a Pico)
+            buffer_samples: Ring length; only adjustable without a Pico
         """
         try:
             return {'ok': True, **self.analyzer.configure(pins, sample_rate_hz, buffer_samples)}
@@ -85,18 +85,20 @@ class LogicAnalyzerDriver(DeviceDriver):
             return _error(e)
 
     @rpc(labels=WRITE)
-    async def arm(self, trigger: str = '', pre_samples: Optional[int] = None,
-                  post_samples: Optional[int] = None, timeout_s: Optional[float] = None) -> dict:
+    async def arm(self, trigger: str = '', stages: Optional[List[Dict[str, Any]]] = None,
+                  pre_samples: Optional[int] = None, post_samples: Optional[int] = None,
+                  timeout_s: Optional[float] = None) -> dict:
         """Start sampling and wait for a trigger; capture_complete is emitted when done.
 
         Args:
-            trigger: One character per channel, channel 0 first: x any, 0 low, 1 high, r rising, f falling. Empty triggers at once
+            trigger: Simple trigger, one character per channel, channel 0 first: x any, 0 low, 1 high, r rising, f falling, e either edge. Empty fires at once
+            stages: Instead of trigger, a sequence of up to 4 stages, each {"match": "xr"} or {"pulse": {"channel": 0, "level": 1, "min_us": 5, "max_us": 20, "outside": false}}, with optional "count" (hits needed) and "within_us" (deadline after the previous stage). A pulse stage fires at the end of a pulse whose width is in range (or outside it, with outside true)
             pre_samples: Samples to keep before the trigger (default a tenth of the window)
             post_samples: Samples to keep after the trigger (default the rest of the window)
             timeout_s: Give up after this many seconds without a trigger
         """
         try:
-            self.analyzer.arm(trigger, pre_samples, post_samples, timeout_s)
+            self.analyzer.arm(stages if stages else trigger, pre_samples, post_samples, timeout_s)
         except (LogicAnalyzerError, ValueError) as e:
             return _error(e)
         return {'ok': True, **self.analyzer.status()}

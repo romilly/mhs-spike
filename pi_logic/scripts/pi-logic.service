@@ -4,12 +4,13 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Root is needed for /dev/mem and /dev/vcio.
-User=root
+# Root is only needed with --direct (/dev/mem, /dev/vcio); for the Pico front end
+# use a user in the dialout group instead.
+User=pi
 WorkingDirectory=/home/pi/git/active/mhs-spike/pi_logic
 Environment=ZENOH_LISTEN=tcp/0.0.0.0:7447
 Environment=DEVICE_CONNECT_ALLOW_INSECURE=true
-ExecStart=/home/pi/.venv/bin/python -m pi_logic.runner
+ExecStart=/home/pi/.venv/bin/python -m pi_logic.runner --location bench
 Restart=on-failure
 
 [Install]

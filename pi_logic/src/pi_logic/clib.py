@@ -6,12 +6,35 @@ from pathlib import Path
 _DEFAULT_PATH = Path(__file__).resolve().parent / 'liblogic.so'
 
 
+MAX_STAGES = 4
+LT_MATCH, LT_PULSE = 0, 1
+
+
+class CStage(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in (
+        'kind', 'level_mask', 'level_value', 'rise_mask', 'fall_mask', 'edge_mask',
+        'channel', 'level', 'outside', 'min_width', 'max_width', 'count', 'within')]
+
+
 class CTrigger(ctypes.Structure):
+    _fields_ = [('n', ctypes.c_uint32), ('stage', CStage * MAX_STAGES)]
+
+
+class CEngine(ctypes.Structure):
     _fields_ = [
-        ('level_mask', ctypes.c_uint32),
-        ('level_value', ctypes.c_uint32),
-        ('rise_mask', ctypes.c_uint32),
-        ('fall_mask', ctypes.c_uint32),
+        ('t', CTrigger),
+        ('stage', ctypes.c_uint32),
+        ('hits', ctypes.c_uint32),
+        ('index', ctypes.c_uint64),
+        ('stage_start', ctypes.c_uint64),
+        ('pulse_start', ctypes.c_uint64),
+        ('fired_at', ctypes.c_uint64),
+        ('prev', ctypes.c_uint8),
+        ('have_prev', ctypes.c_uint8),
+        ('matched', ctypes.c_uint8),
+        ('steady', ctypes.c_uint8),
+        ('in_pulse', ctypes.c_uint8),
+        ('fired', ctypes.c_uint8),
     ]
 
 
@@ -30,12 +53,18 @@ def _load():
     lib.la_pack.argtypes = [U32P, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
                             U8P, ctypes.c_int, U8P]
     lib.la_pack.restype = None
-    lib.la_trigger_matches.argtypes = [ctypes.POINTER(CTrigger), ctypes.c_uint32, ctypes.c_uint32]
-    lib.la_trigger_matches.restype = ctypes.c_int
-    lib.la_find_trigger.argtypes = [U32P, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-                                    U8P, ctypes.c_int, ctypes.POINTER(CTrigger),
-                                    ctypes.c_uint32, U32P]
-    lib.la_find_trigger.restype = ctypes.c_long
+    lib.lt_parse_match.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(CStage)]
+    lib.lt_parse_match.restype = ctypes.c_int
+    lib.lt_engine_reset.argtypes = [ctypes.POINTER(CEngine), ctypes.POINTER(CTrigger),
+                                    ctypes.c_uint64]
+    lib.lt_engine_reset.restype = None
+    lib.lt_engine_feed.argtypes = [ctypes.POINTER(CEngine), ctypes.c_char_p, ctypes.c_size_t]
+    lib.lt_engine_feed.restype = ctypes.c_int
+    lib.lt_rle_encode.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t,
+                                  ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+    lib.lt_rle_encode.restype = ctypes.c_size_t
+    lib.lt_rle_decode.argtypes = [ctypes.c_char_p, ctypes.c_size_t, U8P, ctypes.c_size_t]
+    lib.lt_rle_decode.restype = ctypes.c_size_t
 
     lib.la_dma_open.argtypes = [ctypes.c_int, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
     lib.la_dma_open.restype = ctypes.c_void_p
@@ -70,9 +99,42 @@ def pack(ring, ring_len, start, count, pins):
     return bytes(out)
 
 
-def find_trigger(ring, ring_len, start, count, pins, trigger, prev):
-    """Return (offset or None, last packed sample examined)."""
-    last = ctypes.c_uint32()
-    offset = lib.la_find_trigger(ring, ring_len, start, count, pins_array(pins), len(pins),
-                                 ctypes.byref(trigger), prev, ctypes.byref(last))
-    return (None if offset < 0 else offset), last.value
+class Engine:
+    """The C trigger engine (lt_trigger.c)."""
+
+    def __init__(self, trigger, start_index=0):
+        self._e = CEngine()
+        lib.lt_engine_reset(ctypes.byref(self._e), ctypes.byref(trigger), start_index)
+
+    def feed(self, samples):
+        """Feed packed sample bytes; return the absolute firing index or None."""
+        if lib.lt_engine_feed(ctypes.byref(self._e), bytes(samples), len(samples)):
+            return self._e.fired_at
+        return None
+
+    @property
+    def stage(self):
+        return self._e.stage
+
+
+_EMIT = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t)
+
+
+def rle_encode(samples):
+    chunks = []
+
+    def emit(_ctx, data, n):
+        chunks.append(ctypes.string_at(data, n))
+
+    callback = _EMIT(emit)
+    lib.lt_rle_encode(bytes(samples), len(samples), 0, len(samples),
+                      ctypes.cast(callback, ctypes.c_void_p), None)
+    return b''.join(chunks)
+
+
+def rle_decode(data, cap):
+    out = (ctypes.c_uint8 * cap)()
+    n = lib.lt_rle_decode(bytes(data), len(data), out, cap)
+    if n == ctypes.c_size_t(-1).value:
+        raise ValueError('malformed RLE data')
+    return bytes(out[:n])

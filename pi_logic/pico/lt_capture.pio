@@ -1,0 +1,7 @@
+; Sample 8 consecutive GPIOs once per state machine clock.
+; With right shift and autopush at 32 bits, each FIFO word holds four
+; samples, the earliest in the low byte, so the ring is in time order.
+.program lt_capture
+.wrap_target
+    in pins, 8
+.wrap
