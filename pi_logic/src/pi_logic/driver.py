@@ -1,0 +1,204 @@
+"""Device Connect driver: makes the logic analyzer discoverable and lets an
+agent such as Claude configure it, set triggers and read captures."""
+import asyncio
+import logging
+from typing import Dict, List, Optional, Union
+
+from device_connect_edge.drivers import DeviceDriver, emit, rpc
+from device_connect_edge.types import DeviceIdentity, DeviceStatus
+
+from pi_logic import formats
+from pi_logic.analyzer import LogicAnalyzer, LogicAnalyzerError
+
+log = logging.getLogger(__name__)
+
+Labels = Dict[str, Union[str, List[str]]]
+READ: Labels = {'direction': 'read'}
+WRITE: Labels = {'direction': 'write'}
+EVENT_LABELS: Labels = {'modality': 'logic', 'safety': 'informational'}
+
+
+def _error(e):
+    return {'ok': False, 'error': str(e)}
+
+
+class LogicAnalyzerDriver(DeviceDriver):
+    """Up to 8 channels of GPIO captured by DMA on a Raspberry Pi Zero 2 W."""
+
+    device_type = 'logic_analyzer'
+    labels = {
+        'category': ['instrument', 'sensor'],
+        'modality': 'logic',
+    }
+
+    def __init__(self, analyzer: LogicAnalyzer, location: str = 'bench'):
+        super().__init__()
+        self.analyzer = analyzer
+        self.location = location
+        self._loop = None
+        self._pending = set()
+        analyzer.on_complete = self._completed_from_poller
+        analyzer.on_failed = self._failed_from_poller
+
+    @property
+    def identity(self) -> DeviceIdentity:
+        return DeviceIdentity(
+            device_type=self.device_type,
+            manufacturer='romilly',
+            model='pi_logic on Pi Zero 2 W',
+            description='8-channel logic analyzer: GPIO levels sampled by DMA into a ring buffer, '
+                        'with pattern and edge triggers',
+        )
+
+    @property
+    def status(self) -> DeviceStatus:
+        return DeviceStatus(location=self.location, availability='available')
+
+    async def connect(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self.analyzer.start_polling()
+
+    async def disconnect(self) -> None:
+        self.analyzer.close()
+
+    # ---- RPCs ----
+
+    @rpc(labels=READ)
+    async def get_config(self) -> dict:
+        """Return the channel-to-GPIO pin map, sample rate and buffer size."""
+        return self.analyzer.config()
+
+    @rpc(labels=WRITE)
+    async def configure(self, pins: Optional[List[int]] = None,
+                        sample_rate_hz: Optional[int] = None,
+                        buffer_samples: Optional[int] = None) -> dict:
+        """Choose pins, sample rate and ring size. Only while idle.
+
+        Args:
+            pins: BCM GPIO numbers for channels 0 upwards, 1 to 8 of them
+            sample_rate_hz: Samples per second, 1 to 1000000
+            buffer_samples: Ring buffer length in samples, 1024 to 262144
+        """
+        try:
+            return {'ok': True, **self.analyzer.configure(pins, sample_rate_hz, buffer_samples)}
+        except LogicAnalyzerError as e:
+            return _error(e)
+
+    @rpc(labels=WRITE)
+    async def arm(self, trigger: str = '', pre_samples: Optional[int] = None,
+                  post_samples: Optional[int] = None, timeout_s: Optional[float] = None) -> dict:
+        """Start sampling and wait for a trigger; capture_complete is emitted when done.
+
+        Args:
+            trigger: One character per channel, channel 0 first: x any, 0 low, 1 high, r rising, f falling. Empty triggers at once
+            pre_samples: Samples to keep before the trigger (default a tenth of the window)
+            post_samples: Samples to keep after the trigger (default the rest of the window)
+            timeout_s: Give up after this many seconds without a trigger
+        """
+        try:
+            self.analyzer.arm(trigger, pre_samples, post_samples, timeout_s)
+        except (LogicAnalyzerError, ValueError) as e:
+            return _error(e)
+        return {'ok': True, **self.analyzer.status()}
+
+    @rpc(labels=WRITE)
+    async def run(self) -> dict:
+        """Sample continuously into the ring with no trigger, for snapshot."""
+        try:
+            self.analyzer.run()
+        except LogicAnalyzerError as e:
+            return _error(e)
+        return {'ok': True, **self.analyzer.status()}
+
+    @rpc(labels=WRITE)
+    async def stop(self) -> dict:
+        """Stop sampling. A completed capture is kept."""
+        self.analyzer.stop()
+        return {'ok': True, **self.analyzer.status()}
+
+    @rpc(labels=READ)
+    async def get_status(self) -> dict:
+        """Return idle, running, armed or triggered, and whether a capture is ready."""
+        return self.analyzer.status()
+
+    @rpc(labels=READ)
+    async def snapshot(self, samples: Optional[int] = None, format: str = 'summary') -> dict:
+        """While running, capture the latest samples and return them like get_capture.
+
+        Args:
+            samples: How many of the latest samples to take (default the largest window)
+            format: summary, edges, text or raw
+        """
+        try:
+            capture = self.analyzer.snapshot(samples)
+            return formats.render(capture, format)
+        except (LogicAnalyzerError, ValueError) as e:
+            return _error(e)
+
+    @rpc(labels=READ)
+    async def get_capture(self, format: str = 'summary', start: Optional[int] = None,
+                          count: Optional[int] = None, channels: Optional[List[int]] = None,
+                          max_edges: int = 100, width: int = 100) -> dict:
+        """Return the last capture. Times are microseconds from the trigger.
+
+        Args:
+            format: summary (per-channel stats), edges (edge times), text (drawn timeline) or raw (base64 bytes, bit n = channel n)
+            start: First sample index of the window to return (default 0)
+            count: Number of samples in the window (default all)
+            channels: Channel numbers to include (default all)
+            max_edges: Most edges listed per channel in edges format
+            width: Columns in the text timeline
+        """
+        capture = self.analyzer.capture
+        if capture is None:
+            return _error('no capture yet; call arm or snapshot first')
+        try:
+            return formats.render(capture, format, start, count, channels, max_edges, width)
+        except ValueError as e:
+            return _error(e)
+
+    # ---- events ----
+
+    @emit(labels=EVENT_LABELS)
+    async def capture_complete(self, samples: int, trigger_index: int, sample_rate_hz: float):
+        """A triggered capture finished and can be read with get_capture.
+
+        Args:
+            samples: Number of samples captured
+            trigger_index: Index of the trigger sample within the capture
+            sample_rate_hz: Actual sample rate
+        """
+
+    @emit(labels=EVENT_LABELS)
+    async def capture_failed(self, reason: str):
+        """An armed capture stopped without a result.
+
+        Args:
+            reason: Why it stopped, for example a timeout or an overrun
+        """
+
+    # ---- poller thread -> event loop ----
+
+    def _completed_from_poller(self, capture):
+        self._schedule(self.capture_complete(samples=len(capture.samples),
+                                             trigger_index=capture.trigger_index,
+                                             sample_rate_hz=capture.sample_rate_hz))
+
+    def _failed_from_poller(self, reason):
+        self._schedule(self.capture_failed(reason=reason))
+
+    def _schedule(self, coroutine):
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            coroutine.close()
+            return
+        future = asyncio.run_coroutine_threadsafe(self._emit(coroutine), loop)
+        self._pending.add(future)
+        future.add_done_callback(self._pending.discard)
+
+    @staticmethod
+    async def _emit(coroutine):
+        try:
+            await coroutine
+        except Exception:
+            log.exception('could not emit event')

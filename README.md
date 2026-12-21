@@ -14,6 +14,12 @@ zenoh-pico that makes a Raspberry Pi Pico 2 W a Device Connect device. It is tes
 Linux against the real Device Connect packages and the MCP bridge. Its Pico 2 W demo
 firmware builds but hasn't been run on a board yet.
 
+The third experiment, in [pi_logic/](pi_logic/README.md), is an 8-channel logic analyzer
+for a Raspberry Pi Zero 2 W. C code samples the GPIO pins by DMA into a ring buffer, Python
+sets triggers and cuts out captures, and a Device Connect driver lets Claude configure it
+and read the results. Its logic is tested on Linux; the DMA code hasn't been run on a Pi
+yet.
+
 ## Installation
 
 ```bash
