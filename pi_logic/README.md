@@ -145,10 +145,12 @@ On the Pi:
 
 ```bash
 cd ~/git/active/mhs-spike/pi_logic
-make                                       # builds the C library used through ctypes
-~/.venv/bin/pip install -e '.[dc,pico]'    # or uv pip install
+~/.venv/bin/pip install -e '.[dc]'         # or uv pip install; brings in pyserial too
 ~/.venv/bin/python -m pi_logic.check       # Pico info, channel summary and timeline
 ```
+
+With a Pico you don't need `make`: the Pi side is pure Python. The C library is needed only
+for `--direct`.
 
 Run it as a Device Connect device:
 
@@ -164,7 +166,8 @@ lazydoro.
 
 ### Notes on the Pi-only DMA path (`--direct`)
 
-This path paces a chain of DMA control blocks with the PWM FIFO, the way pigpio does, up
+Build the C library first with `make` in `pi_logic` (it needs `build-essential`). This path
+paces a chain of DMA control blocks with the PWM FIFO, the way pigpio does, up
 to 1 MHz on any 8 GPIOs (default 20–27). It needs root for `/dev/mem` and `/dev/vcio`. It
 also needs audio off (`dtparam=audio=off`), because it uses the PWM. It uses DMA channel 10
 (`--dma-channel`), and about 4.3 MB of VideoCore memory for the default 65,536-sample ring.
@@ -175,7 +178,7 @@ Tests run on any Linux host. They build the C library and the simulator with `ma
 
 ```bash
 cd pi_logic
-pip install -e '.[dc,pico,test]'
+pip install -e '.[dc,test]'
 pytest
 ```
 
