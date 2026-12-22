@@ -14,6 +14,7 @@ from pi_logic.pico_link import LinkError
 from pi_logic.trigger import describe, to_wire
 
 DEFAULT_RATE_HZ = 10_000_000
+PULLS = ('none', 'up', 'down')
 
 
 class PicoAnalyzer:
@@ -53,9 +54,13 @@ class PicoAnalyzer:
 
     # ---- configuration ----
 
-    def configure(self, pins=None, sample_rate_hz=None, buffer_samples=None):
+    def configure(self, pins=None, sample_rate_hz=None, buffer_samples=None, pull=None):
         with self._lock:
             params = {}
+            if pull is not None:
+                if pull not in PULLS:
+                    raise LogicAnalyzerError('pull must be none, up or down')
+                params['pull'] = pull
             channels = self.channels
             if pins is not None:
                 pins = [int(p) for p in pins]
@@ -78,6 +83,7 @@ class PicoAnalyzer:
             self.channels = channels
             self.first_pin = reply['first_pin']
             self.actual_rate_hz = reply['rate_hz']
+            self.pull = reply.get('pull', 'none')
             if sample_rate_hz is not None:
                 self.sample_rate_hz = int(sample_rate_hz)
             elif not hasattr(self, 'sample_rate_hz'):
@@ -89,12 +95,20 @@ class PicoAnalyzer:
             'front_end': self.info['board'],
             'pins': self.pins,
             'channels': self.channels,
+            'pull': self.pull,
             'sample_rate_hz': self.sample_rate_hz,
             'actual_rate_hz': self.actual_rate_hz,
             'max_rate_hz': self.info['max_rate_hz'],
             'buffer_samples': self.info['ring_samples'],
             'max_capture_samples': self.max_capture_samples,
         }
+
+    def read_pins(self):
+        """Levels on the input pins right now, read directly rather than through PIO."""
+        reply = self._req('pins')
+        return {'pull': reply['pull'],
+                'levels': {f'gpio{self.first_pin + ch}': reply['levels'] >> ch & 1
+                           for ch in range(self.channels)}}
 
     # ---- control ----
 

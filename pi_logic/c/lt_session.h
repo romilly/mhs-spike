@@ -9,7 +9,8 @@
  * echoed in its reply. Commands:
  *
  *   {"cmd":"info"}
- *   {"cmd":"configure","rate_hz":N,"first_pin":P}
+ *   {"cmd":"configure","rate_hz":N,"first_pin":P,"pull":"none"|"up"|"down"}
+ *   {"cmd":"pins"}                 read the 8 input pins now, bypassing PIO
  *   {"cmd":"arm","pre":N,"post":N,"timeout_ms":N,"stages":[...]}
  *       stages are in samples: {"match":"xr","count":1,"within":0} or
  *       {"pulse":{"channel":0,"level":1,"min":5,"max":20,"outside":false},...}
@@ -35,6 +36,10 @@ typedef struct {
     /* Start capturing 8 pins from first_pin into ring, one sample per clkdiv system clocks. */
     void (*start)(void *ctx, uint32_t clkdiv, uint32_t first_pin);
     void (*stop)(void *ctx);
+    /* Make 8 pins from first_pin inputs with the given pull (LT_PULL_*). */
+    void (*setup_pins)(void *ctx, uint32_t first_pin, uint32_t pull);
+    /* Current levels of those 8 pins, bit n = first_pin + n. */
+    uint32_t (*read_pins)(void *ctx, uint32_t first_pin);
     /* Samples written to the ring since start. */
     uint64_t (*total)(void *ctx);
     uint32_t (*now_ms)(void *ctx);
@@ -49,11 +54,12 @@ typedef struct {
 } lt_hw;
 
 enum { LT_IDLE, LT_RUNNING, LT_ARMED, LT_TRIGGERED };
+enum { LT_PULL_NONE, LT_PULL_UP, LT_PULL_DOWN };
 
 typedef struct {
     const lt_hw *hw;
     int state;
-    uint32_t clkdiv, first_pin;
+    uint32_t clkdiv, first_pin, pull;
     uint32_t pre, post, timeout_ms, armed_ms;
     lt_engine engine;
     uint64_t total, scanned, trigger_at;

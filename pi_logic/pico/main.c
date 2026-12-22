@@ -100,15 +100,26 @@ static void hw_stop(void *ctx)
     dma_hw->ints0 = 1u << cap.data_ch;
 }
 
+static void hw_setup_pins(void *ctx, uint32_t first_pin, uint32_t pull)
+{
+    (void)ctx;
+    for (uint32_t p = first_pin; p < first_pin + 8; p++) {
+        gpio_init(p);               /* SIO input; on the RP2350 also clears pad isolation */
+        gpio_set_dir(p, GPIO_IN);
+        gpio_set_input_enabled(p, true);
+        gpio_set_pulls(p, pull == LT_PULL_UP, pull == LT_PULL_DOWN);
+    }
+}
+
+static uint32_t hw_read_pins(void *ctx, uint32_t first_pin)
+{
+    (void)ctx;
+    return (gpio_get_all() >> first_pin) & 0xFFu;
+}
+
 static void hw_start(void *ctx, uint32_t clkdiv, uint32_t first_pin)
 {
     hw_stop(ctx);
-
-    for (uint32_t p = first_pin; p < first_pin + 8; p++) {
-        gpio_init(p);
-        gpio_set_dir(p, GPIO_IN);
-        gpio_disable_pulls(p);
-    }
 
     pio_sm_set_enabled(cap.pio, cap.sm, false);
     pio_sm_clear_fifos(cap.pio, cap.sm);
@@ -183,7 +194,7 @@ int main(void)
     uint32_t sys_hz = clock_get_hz(clk_sys);
     static lt_hw hw;
     hw = (lt_hw){
-        .start = hw_start, .stop = hw_stop, .total = hw_total, .now_ms = hw_now_ms,
+        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins, .total = hw_total, .now_ms = hw_now_ms,
         .write = hw_write, .ring = ring, .ring_len = RING_BYTES, .sys_hz = sys_hz,
         .min_clkdiv = (sys_hz + MAX_RATE_HZ - 1) / MAX_RATE_HZ,
         .max_first_pin = MAX_FIRST_PIN, .board = LT_BOARD, .ctx = NULL,

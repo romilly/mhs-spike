@@ -7,7 +7,7 @@
 #include "cJSON.h"
 #include "lt_rle.h"
 
-#define PROTOCOL_VERSION 1
+#define PROTOCOL_VERSION 2
 #define DEFAULT_CLKDIV_RATE 10000000u
 #define DEFAULT_FIRST_PIN 2u
 
@@ -77,6 +77,8 @@ void lt_session_init(lt_session *s, const lt_hw *hw)
         s->clkdiv = 1;
     s->cap_trigger = -1;
     s->max_scan = 4096;
+    s->pull = LT_PULL_NONE;
+    hw->setup_pins(hw->ctx, s->first_pin, s->pull);
 }
 
 /* ---- helpers ---- */
@@ -153,6 +155,7 @@ static void stop_sampling(lt_session *s)
 
 static void start_sampling(lt_session *s)
 {
+    s->hw->setup_pins(s->hw->ctx, s->first_pin, s->pull);
     s->hw->start(s->hw->ctx, s->clkdiv, s->first_pin);
     s->total = 0;
 }
@@ -176,10 +179,21 @@ static void cmd_info(lt_session *s, const char *id)
               (double)s->hw->sys_hz / s->hw->min_clkdiv, (unsigned)s->hw->max_first_pin);
 }
 
+static const char *pull_names[] = {"none", "up", "down"};
+
 static void reply_config(lt_session *s, const char *id)
 {
-    send_line(s, "{%s\"ok\":true,\"rate_hz\":%.3f,\"clkdiv\":%u,\"first_pin\":%u}",
-              id, rate_hz(s), (unsigned)s->clkdiv, (unsigned)s->first_pin);
+    send_line(s, "{%s\"ok\":true,\"rate_hz\":%.3f,\"clkdiv\":%u,\"first_pin\":%u,"
+                 "\"pull\":\"%s\"}",
+              id, rate_hz(s), (unsigned)s->clkdiv, (unsigned)s->first_pin,
+              pull_names[s->pull]);
+}
+
+static void cmd_pins(lt_session *s, const char *id)
+{
+    uint32_t v = s->hw->read_pins(s->hw->ctx, s->first_pin) & 0xFFu;
+    send_line(s, "{%s\"ok\":true,\"first_pin\":%u,\"pull\":\"%s\",\"levels\":%u}",
+              id, (unsigned)s->first_pin, pull_names[s->pull], (unsigned)v);
 }
 
 static void cmd_configure(lt_session *s, const cJSON *cmd, const char *id)
@@ -197,6 +211,20 @@ static void cmd_configure(lt_session *s, const cJSON *cmd, const char *id)
         reply_error(s, id, "first_pin too high: 8 consecutive GPIOs are needed");
         return;
     }
+    uint32_t pull = s->pull;
+    const cJSON *pj = cJSON_GetObjectItemCaseSensitive(cmd, "pull");
+    if (pj && !cJSON_IsNull(pj)) {
+        if (!cJSON_IsString(pj)) {
+            reply_error(s, id, "pull must be none, up or down");
+            return;
+        }
+        for (pull = 0; pull < 3 && strcmp(pj->valuestring, pull_names[pull]); pull++)
+            ;
+        if (pull == 3) {
+            reply_error(s, id, "pull must be none, up or down");
+            return;
+        }
+    }
     uint32_t div = s->clkdiv;
     if (rate) {
         div = (s->hw->sys_hz + rate / 2) / rate;
@@ -211,6 +239,8 @@ static void cmd_configure(lt_session *s, const cJSON *cmd, const char *id)
     }
     s->clkdiv = div;
     s->first_pin = pin;
+    s->pull = pull;
+    s->hw->setup_pins(s->hw->ctx, s->first_pin, s->pull);
     reply_config(s, id);
 }
 
@@ -363,6 +393,8 @@ void lt_session_handle(lt_session *s, const char *line)
         cmd_status(s, id);
     else if (!strcmp(c, "read"))
         cmd_read(s, id);
+    else if (!strcmp(c, "pins"))
+        cmd_pins(s, id);
     else
         reply_error(s, id, "unknown cmd");
     cJSON_Delete(cmd);

@@ -184,3 +184,23 @@ def test_driver_on_pico_front_end(bench):
     assert_that(emitted, equal_to(['capture_complete']))
     assert_that(summary['channels'][0], has_entries({'frequency_hz': 10000.0,
                                                      'high_fraction': close_to(0.5, 0.01)}))
+
+
+def test_read_pins_follows_pull_on_undriven_channels(bench):
+    bench.signal(waves=[{'channel': 0, 'period': 10, 'high': 10}])   # ch0 held high
+    assert_that(bench.analyzer.read_pins(), has_entries({
+        'pull': 'none', 'levels': has_entries({'gpio2': 1, 'gpio3': 0})}))
+    bench.analyzer.configure(pull='up')
+    assert_that(bench.analyzer.config()['pull'], equal_to('up'))
+    assert_that(bench.analyzer.read_pins()['levels'], has_entries({'gpio2': 1, 'gpio9': 1}))
+
+
+def test_pull_applies_to_captures(bench):
+    bench.analyzer.configure(pull='up')
+    bench.analyzer.run()
+    assert_that(set(bench.analyzer.snapshot(100).samples), equal_to({0xFF}))
+
+
+def test_rejects_bad_pull(bench):
+    with pytest.raises(LogicAnalyzerError):
+        bench.analyzer.configure(pull='sideways')

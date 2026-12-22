@@ -71,16 +71,19 @@ class LogicAnalyzerDriver(DeviceDriver):
     @rpc(labels=WRITE)
     async def configure(self, pins: Optional[List[int]] = None,
                         sample_rate_hz: Optional[int] = None,
-                        buffer_samples: Optional[int] = None) -> dict:
+                        buffer_samples: Optional[int] = None,
+                        pull: Optional[str] = None) -> dict:
         """Choose pins and sample rate. Only while idle. get_config shows the limits.
 
         Args:
             pins: GPIO numbers for channels 0 upwards, 1 to 8 of them; consecutive with a Pico front end
             sample_rate_hz: Samples per second, up to max_rate_hz from get_config (75 MHz on a Pico 2)
             buffer_samples: Ring length; only adjustable without a Pico
+            pull: Pico only: none, up or down, the internal resistor on every input
         """
         try:
-            return {'ok': True, **self.analyzer.configure(pins, sample_rate_hz, buffer_samples)}
+            return {'ok': True, **self.analyzer.configure(pins, sample_rate_hz, buffer_samples,
+                                                          pull)}
         except LogicAnalyzerError as e:
             return _error(e)
 
@@ -117,6 +120,16 @@ class LogicAnalyzerDriver(DeviceDriver):
         """Stop sampling. A completed capture is kept."""
         self.analyzer.stop()
         return {'ok': True, **self.analyzer.status()}
+
+    @rpc(labels=READ)
+    async def read_pins(self) -> dict:
+        """Read the input pins' levels now, bypassing capture (Pico only). For checking wiring."""
+        if not hasattr(self.analyzer, 'read_pins'):
+            return _error('read_pins needs a Pico front end')
+        try:
+            return {'ok': True, **self.analyzer.read_pins()}
+        except LogicAnalyzerError as e:
+            return _error(e)
 
     @rpc(labels=READ)
     async def get_status(self) -> dict:

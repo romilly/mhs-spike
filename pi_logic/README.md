@@ -92,10 +92,11 @@ device id `<hostname>-logic`.
 | RPC | What it does |
 |---|---|
 | `get_config()` | Front end, pins, requested and actual rate, max rate, ring size, largest capture |
-| `configure(pins, sample_rate_hz)` | Only while idle. With a Pico, pins are consecutive (default GP2–GP9) and the rate is up to 75 MHz on a Pico 2 (default 10 MHz) |
+| `configure(pins, sample_rate_hz, pull)` | Only while idle. With a Pico, pins are consecutive (default GP2–GP9), the rate is up to 75 MHz on a Pico 2 (default 10 MHz), and `pull` is `none` (default), `up` or `down` |
 | `arm(trigger \| stages, pre_samples, post_samples, timeout_s)` | Start sampling and wait for the trigger |
 | `run()` / `snapshot(samples, format)` | Sample continuously, then grab the latest samples |
 | `stop()` | Stop; a finished capture is kept |
+| `read_pins()` | Pico only: the input levels right now, read directly rather than through capture, for checking wiring |
 | `get_status()` | `idle`, `running`, `armed` or `triggered`, the trigger stage reached, the last error |
 | `get_capture(format, start, count, channels, max_edges, width)` | Read the last capture |
 
@@ -151,6 +152,12 @@ cd ~/git/active/mhs-spike/pi_logic
 
 With a Pico you don't need `make`: the Pi side is pure Python. The C library is needed only
 for `--direct`.
+
+`check` starts with a wiring table. It reads each input with the Pico's pull-up, then its
+pull-down, then no pull. A pin that is wired to something reads the same every time. An
+unconnected pin follows the pull. On a Pico 2, an unconnected pin can also stick high
+(erratum E9). Unsoldered header pins give erratic readings, so solder them, or press them
+firmly, before trusting any capture.
 
 Run it as a Device Connect device:
 
