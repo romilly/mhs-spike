@@ -14,20 +14,9 @@ zenoh-pico that makes a Raspberry Pi Pico 2 W a Device Connect device. It is tes
 Linux against the real Device Connect packages and the MCP bridge. Its Pico 2 W demo
 firmware builds but hasn't been run on a board yet.
 
-## Installation
-
-```bash
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-pip install -e .
-```
-
-`.mcp.json` registers the Device Connect MCP bridge with Claude Code when it is started in
-this directory.
-
-## Development
-
-```bash
-pip install -e .[test]
-pytest
-```
+The third experiment, in [pi_logic/](pi_logic/README.md), is an 8-channel logic analyzer.
+A Pico 2 samples by PIO and DMA at up to 75 MHz into a 384 KB ring and runs a trigger engine with pattern,
+edge, sequence and pulse-width triggers. A Pi Zero 2 W talks to the Pico over USB and runs
+a Device Connect driver that lets Claude set triggers and read captures. Its logic is tested
+on Linux, including the firmware's protocol code run against a simulated signal. The
+firmware builds but hasn't been run on a board yet.
