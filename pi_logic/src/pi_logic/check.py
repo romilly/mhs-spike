@@ -28,6 +28,7 @@ def check_pico(args):
             analyzer.configure(pins=pins)
         print(json.dumps(analyzer.info, indent=2))
         print(json.dumps(analyzer.config(), indent=2))
+        report_pins(analyzer)
         analyzer.run()
         time.sleep(0.05)
         capture = analyzer.snapshot()
@@ -61,6 +62,32 @@ def check_direct(args):
         report(analyzer.snapshot())
     finally:
         analyzer.close()
+
+
+def report_pins(analyzer):
+    """Read each pin with each internal pull, to tell wiring problems from capture ones.
+
+    A pin wired to a signal or to ground/3V3 reads the same under every pull.
+    An unconnected pin follows the pull (on the RP2350, erratum E9 can hold an
+    unconnected pin high even with the pull-down).
+    """
+    rows = {}
+    for pull in ('up', 'down', 'none'):
+        analyzer.configure(pull=pull)
+        time.sleep(0.01)
+        for pin, level in analyzer.read_pins()['levels'].items():
+            rows.setdefault(pin, []).append(level)
+    print('pin      pull-up pull-down none   reading')
+    for pin, (up, down, none) in rows.items():
+        if up == down:
+            verdict = 'driven low' if not up else (
+                'high: driven, or unconnected (RP2350 erratum E9)'
+                if analyzer.info['board'].startswith('pico2') else 'driven high')
+        elif up and not down:
+            verdict = 'unconnected (follows pull)'
+        else:
+            verdict = 'odd: check wiring'
+        print(f'{pin:<8} {up:^7} {down:^9} {none:^6} {verdict}')
 
 
 def report(capture):

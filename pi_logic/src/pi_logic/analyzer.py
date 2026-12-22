@@ -70,8 +70,10 @@ class LogicAnalyzer:
     def actual_rate_hz(self):
         return pacing(self.sample_rate_hz)[2]
 
-    def configure(self, pins=None, sample_rate_hz=None, buffer_samples=None):
+    def configure(self, pins=None, sample_rate_hz=None, buffer_samples=None, pull=None):
         with self._lock:
+            if pull not in (None, 'none'):
+                raise LogicAnalyzerError('pull is only supported with a Pico front end')
             if self.state != IDLE:
                 raise LogicAnalyzerError(f'cannot configure while {self.state}; stop first')
             if pins is not None:

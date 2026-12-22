@@ -28,6 +28,7 @@ typedef struct { uint32_t ch, period, high, phase; } wave;
 typedef struct { uint32_t ch; uint64_t at, width; } pulse;
 
 static uint8_t ring[RING];
+static uint32_t sim_pull;   /* undriven channels read 1 with a pull-up, else 0 */
 static struct {
     int running;
     uint64_t total;
@@ -42,7 +43,12 @@ static struct {
 
 static uint8_t sample_at(uint64_t i)
 {
-    uint8_t v = 0;
+    uint8_t driven = 0;
+    for (int k = 0; k < sim.nwaves; k++)
+        driven |= (uint8_t)(1u << sim.waves[k].ch);
+    for (int k = 0; k < sim.npulses; k++)
+        driven |= (uint8_t)(1u << sim.pulses[k].ch);
+    uint8_t v = sim_pull == LT_PULL_UP ? (uint8_t)~driven : 0;
     for (int k = 0; k < sim.nwaves; k++) {
         const wave *w = &sim.waves[k];
         if (w->period && (i + w->phase) % w->period < w->high)
@@ -63,6 +69,18 @@ static void hw_start(void *ctx, uint32_t clkdiv, uint32_t first_pin)
     sim.total = 0;
     sim.clkdiv = clkdiv;
     memset(ring, 0, sizeof ring);
+}
+
+static void hw_setup_pins(void *ctx, uint32_t first_pin, uint32_t pull)
+{
+    (void)ctx; (void)first_pin;
+    sim_pull = pull;
+}
+
+static uint32_t hw_read_pins(void *ctx, uint32_t first_pin)
+{
+    (void)ctx; (void)first_pin;
+    return sample_at(sim.total);
 }
 
 static void hw_stop(void *ctx)
@@ -151,7 +169,7 @@ int main(void)
 {
     static lt_session session;
     static const lt_hw hw = {
-        .start = hw_start, .stop = hw_stop, .total = hw_total, .now_ms = hw_now_ms,
+        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins, .total = hw_total, .now_ms = hw_now_ms,
         .write = hw_write, .ring = ring, .ring_len = RING, .sys_hz = SYS_HZ,
         .min_clkdiv = 2, .max_first_pin = 15, .board = "linux-sim", .ctx = NULL,
     };

@@ -1,4 +1,9 @@
-"""ctypes bindings for liblogic.so (built from ../../c by the Makefile)."""
+"""ctypes bindings for liblogic.so (built from ../../c by the Makefile).
+
+The library is loaded on first use, so the Pico route, which needs none of
+it, works without running make. Only the Pi-only DMA sampler (--direct)
+requires it; rle_decode falls back to Python when it is missing.
+"""
 import ctypes
 import os
 from pathlib import Path
@@ -42,10 +47,15 @@ U32P = ctypes.POINTER(ctypes.c_uint32)
 U8P = ctypes.POINTER(ctypes.c_uint8)
 
 
+class LibraryMissing(ImportError):
+    pass
+
+
 def _load():
     path = os.environ.get('PI_LOGIC_LIB', str(_DEFAULT_PATH))
     if not Path(path).exists():
-        raise ImportError(f'{path} not found: run make in the pi_logic folder')
+        raise LibraryMissing(f'{path} not found: run make in the pi_logic folder '
+                             '(needed only for --direct, without a Pico)')
     lib = ctypes.CDLL(path)
 
     lib.la_pack_word.argtypes = [ctypes.c_uint32, U8P, ctypes.c_int]
@@ -85,7 +95,24 @@ def _load():
     return lib
 
 
-lib = _load()
+class _LazyLib:
+    _lib = None
+
+    def __getattr__(self, name):
+        if _LazyLib._lib is None:
+            _LazyLib._lib = _load()
+        return getattr(_LazyLib._lib, name)
+
+
+lib = _LazyLib()
+
+
+def available():
+    try:
+        lib.la_pack_word
+        return True
+    except LibraryMissing:
+        return False
 
 
 def pins_array(pins):
@@ -133,8 +160,33 @@ def rle_encode(samples):
 
 
 def rle_decode(data, cap):
+    if not available():
+        return rle_decode_py(data, cap)
     out = (ctypes.c_uint8 * cap)()
     n = lib.lt_rle_decode(bytes(data), len(data), out, cap)
     if n == ctypes.c_size_t(-1).value:
         raise ValueError('malformed RLE data')
     return bytes(out[:n])
+
+
+def rle_decode_py(data, cap):
+    """Pure-Python decoder, the same format as lt_rle_decode."""
+    out = bytearray()
+    i, n = 0, len(data)
+    while i < n:
+        value = data[i]
+        i += 1
+        length = shift = 0
+        while True:
+            if i >= n or shift > 35:
+                raise ValueError('malformed RLE data')
+            b = data[i]
+            i += 1
+            length |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
+        if length == 0 or len(out) + length > cap:
+            raise ValueError('malformed RLE data')
+        out += bytes((value,)) * length
+    return bytes(out)

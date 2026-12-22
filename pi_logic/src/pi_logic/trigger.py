@@ -90,12 +90,21 @@ def to_wire(spec, channels, rate_hz):
     return wire
 
 
+MATCH_CHARS = set('x01rfeXRFE')
+
+
 def _check_match(spec, channels):
-    stage = CStage()
-    if not isinstance(spec, str) or lib.lt_parse_match(spec.encode(), channels,
-                                                      ctypes.byref(stage)) != 0:
+    """Same rules as lt_parse_match, in Python so the Pico route needs no C library."""
+    chars = spec.replace(' ', '').replace('_', '') if isinstance(spec, str) else None
+    if chars is None or len(chars) > channels or set(chars) - MATCH_CHARS:
         raise ValueError(f'bad match {spec!r}: use x 0 1 r f e, one per channel '
                          f'(up to {channels})')
+
+
+def _parse_match(spec, channels):
+    stage = CStage()
+    if lib.lt_parse_match(spec.encode(), channels, ctypes.byref(stage)) != 0:
+        raise ValueError(f'bad match {spec!r}')
     return stage
 
 
@@ -105,7 +114,7 @@ def to_ctrigger(wire, channels):
     t.n = len(wire)
     for i, st in enumerate(wire):
         if 'match' in st:
-            s = _check_match(st['match'], channels)
+            s = _parse_match(st['match'], channels)
             s.kind = LT_MATCH
         else:
             p = st['pulse']

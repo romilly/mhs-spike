@@ -8,11 +8,11 @@ version = "0.1.0"
 description = "8-channel logic analyzer: Pico 2 front end, Pi Zero 2 W host, discoverable with Device Connect"
 license = {text = "MIT"}
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["pyserial>=3.5"]
 
 [project.optional-dependencies]
 dc = ["device-connect-edge>=0.2.5"]
-pico = ["pyserial>=3.5"]
+pico = []   # pyserial is now a core dependency; kept so .[dc,pico] still works
 test = ["pytest>=7.0.0", "PyHamcrest"]
 
 [tool.setuptools.packages.find]
