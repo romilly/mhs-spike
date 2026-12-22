@@ -204,3 +204,34 @@ def test_pull_applies_to_captures(bench):
 def test_rejects_bad_pull(bench):
     with pytest.raises(LogicAnalyzerError):
         bench.analyzer.configure(pull='sideways')
+
+
+def test_test_signal_appears_on_a_capture_pin(bench):
+    with pytest.raises(LogicAnalyzerError, match='capture pin'):
+        bench.analyzer.test_signal(1000, pin=2)
+    out = bench.analyzer.test_signal(1000, pin=2, duty=0.25, allow_capture_pin=True)
+    assert_that(out, equal_to({'pin': 2, 'freq_hz': 1000.0, 'duty': 0.25}))
+    bench.analyzer.run()
+    import time
+    time.sleep(0.05)
+    capture = bench.analyzer.snapshot(10000)    # 10 ms at 1 MHz: ten periods
+    from pi_logic import formats
+    ch0 = formats.summary(capture, channels=[0])['channels'][0]
+    assert_that(ch0, has_entries({'frequency_hz': 1000.0, 'high_fraction': close_to(0.25, 0.01)}))
+    assert_that(bench.analyzer.test_signal(0, pin=2), equal_to({'pin': 2, 'freq_hz': 0}))
+
+
+def test_check_script_test_signal_routine(capsys):
+    import queue
+    from pi_logic.check import check_test_signal
+    results = queue.Queue()
+    b = Bench()
+    b.analyzer.on_complete = results.put
+    b.analyzer.on_failed = results.put
+    try:
+        b.analyzer.configure(sample_rate_hz=10_000_000)
+        check_test_signal(b.analyzer, results, out_pin=2, allow_capture_pin=True)
+    finally:
+        b.analyzer.close()
+    out = capsys.readouterr().out
+    assert 'all test-signal checks passed' in out, out

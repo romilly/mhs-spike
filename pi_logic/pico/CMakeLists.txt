@@ -38,7 +38,7 @@ target_compile_definitions(pi_logic_pico PRIVATE
   LT_BOARD="${PICO_BOARD}"
   PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
 )
-target_link_libraries(pi_logic_pico pico_stdlib hardware_pio hardware_dma hardware_clocks)
+target_link_libraries(pi_logic_pico pico_stdlib hardware_pio hardware_dma hardware_clocks hardware_pwm)
 pico_enable_stdio_usb(pi_logic_pico 1)
 pico_enable_stdio_uart(pi_logic_pico 0)
 pico_add_extra_outputs(pi_logic_pico)
