@@ -76,7 +76,8 @@ void lt_session_init(lt_session *s, const lt_hw *hw)
     if (s->clkdiv < 1)
         s->clkdiv = 1;
     s->cap_trigger = -1;
-    s->max_scan = 4096;
+    /* Most of the ring per poll; USB is still serviced between polls. */
+    s->max_scan = (uint32_t)(hw->ring_len / 4);
     s->pull = LT_PULL_NONE;
     hw->setup_pins(hw->ctx, s->first_pin, s->pull);
 }

@@ -53,8 +53,21 @@ def check_test_signal(analyzer, results, freq=1000, duty=0.25, out_pin=0,
     from pi_logic.analyzer import Capture
 
     ch = 0
+    in_pin = analyzer.pins[ch]
     print(f'\n--- test signal: {freq} Hz, {duty:.0%} high on GP{out_pin}; '
-          f'jumper it to GP{analyzer.pins[ch]} (channel {ch}) ---')
+          f'jumper it to GP{in_pin} (channel {ch}) ---')
+    if not allow_capture_pin:
+        levels = []
+        for pull in ('up', 'down'):
+            analyzer.configure(pull=pull)
+            levels.append(analyzer.read_pins()['levels'][f'gpio{in_pin}'])
+        analyzer.configure(pull='none')
+        if levels == [1, 1] or levels == [0, 0]:
+            # GP0 idles as an input with a weak pull-down, which the Pico's own pulls overcome.
+            print(f'STOP: GP{in_pin} reads {"high" if levels[0] else "low"} whatever the pull, '
+                  f'so something other than GP{out_pin} drives it (a wire to '
+                  f'{"3V3" if levels[0] else "GND"}?). Connect only GP{out_pin} to it and retry.')
+            return False
     analyzer.test_signal(freq, pin=out_pin, duty=duty, allow_capture_pin=allow_capture_pin)
     period_us = 1e6 / freq
     high_us = period_us * duty
@@ -81,6 +94,14 @@ def check_test_signal(analyzer, results, freq=1000, duty=0.25, out_pin=0,
         print(f'{"PASS" if ok else "FAIL"} {label}: {detail}')
 
     try:
+        analyzer.run()
+        time.sleep(0.02)
+        seen = formats.summary(analyzer.snapshot(), channels=[ch])['channels'][0]
+        analyzer.stop()
+        if not seen['transitions']:
+            print(f'STOP: no edges on GP{in_pin} with the test signal running: '
+                  f'check the GP{out_pin} to GP{in_pin} jumper.')
+            return False
         cap = capture_with('r', 'rising-edge trigger')
         if cap:
             s = formats.summary(cap, channels=[ch])['channels'][0]
@@ -109,11 +130,20 @@ def check_test_signal(analyzer, results, freq=1000, duty=0.25, out_pin=0,
             result = results.get(timeout=5)
         except queue.Empty:
             result = None
-        verdict(isinstance(result, str) and 'timeout' in result, 'no false glitch trigger',
-                'timed out as expected' if isinstance(result, str) else f'got {result!r}')
+        timed_out = isinstance(result, str) and result.startswith('timeout')
+        if timed_out:
+            detail = 'timed out as expected'
+        elif isinstance(result, str):
+            detail = result
+        elif result is None:
+            detail = 'no event from the Pico'
+        else:
+            detail = 'fired, but there are no glitches in this signal'
+        verdict(timed_out, 'no false glitch trigger', detail)
     finally:
         analyzer.test_signal(0, pin=out_pin)
     print('\nall test-signal checks passed' if ok_all else '\nsome test-signal checks failed')
+    return ok_all
 
 
 def check_direct(args):

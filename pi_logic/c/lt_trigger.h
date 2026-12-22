@@ -26,6 +26,13 @@
 
 #define LT_MAX_STAGES 4
 
+/* Where the hot loop lives: the Pico build puts it in RAM, away from flash cache misses. */
+#if defined(LT_HOT_IN_RAM)
+#define LT_HOT __attribute__((section(".time_critical.lt")))
+#else
+#define LT_HOT
+#endif
+
 enum { LT_MATCH = 0, LT_PULSE = 1 };
 
 typedef struct {

@@ -206,3 +206,33 @@ def test_rle_decode_rejects_truncated_or_oversized():
         rle_decode(bytes([7, 0x80]), 100)
     with pytest.raises(ValueError):
         rle_decode(bytes([7, 10]), 5)
+
+
+# ---- the fast path for steady runs must not change results ----
+
+def sparse_signal(seed, n=20000, changes=60):
+    import random
+    rng = random.Random(seed)
+    at = sorted(rng.sample(range(1, n), changes))
+    out, value, last = [], 0, 0
+    for a in at + [n]:
+        out += [value] * (a - last)
+        value = rng.randrange(256)
+        last = a
+    return out
+
+
+@pytest.mark.parametrize('seed', range(6))
+@pytest.mark.parametrize('spec', [
+    'r', 'xxf', '1x0', 'xe', [{'match': 'r', 'count': 7}],
+    [{'match': 'r'}, {'match': 'xf', 'within_us': 300}],
+    [{'pulse': {'channel': 3, 'level': 1, 'min_us': 100, 'max_us': 400}}],
+    [{'pulse': {'channel': 1, 'level': 0, 'min_us': 50, 'max_us': 200, 'outside': True}}],
+])
+def test_big_chunks_match_one_sample_at_a_time(seed, spec):
+    samples = sparse_signal(seed)
+    for offset in (0, 1, 3):   # unaligned starts exercise the word skip edges
+        data = samples[offset:]
+        expected = fire(spec, data, chunk=1)
+        assert_that(fire(spec, data), equal_to(expected))
+        assert_that(fire(spec, data, chunk=4093), equal_to(expected))

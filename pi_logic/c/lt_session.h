@@ -77,7 +77,7 @@ typedef struct {
     uint64_t cap_start;
     uint32_t cap_len;
     int32_t cap_trigger;     /* -1: no trigger (snapshot) */
-    uint32_t max_scan;       /* samples scanned per poll */
+    uint32_t max_scan;       /* most samples scanned per poll */
     char error[96];
 } lt_session;
 

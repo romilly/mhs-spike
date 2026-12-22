@@ -235,3 +235,15 @@ def test_check_script_test_signal_routine(capsys):
         b.analyzer.close()
     out = capsys.readouterr().out
     assert 'all test-signal checks passed' in out, out
+
+
+def test_check_refuses_when_input_is_already_driven(capsys):
+    import queue
+    from pi_logic.check import check_test_signal
+    b = Bench()
+    try:
+        b.signal(waves=[{'channel': 0, 'period': 10, 'high': 10}])   # GP2 tied high
+        assert_that(check_test_signal(b.analyzer, queue.Queue()), equal_to(False))
+    finally:
+        b.analyzer.close()
+    assert 'STOP: GP2 reads high whatever the pull' in capsys.readouterr().out

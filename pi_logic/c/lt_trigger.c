@@ -28,7 +28,7 @@ int lt_parse_match(const char *spec, int nch, lt_stage *s)
     return 0;
 }
 
-static int match(const lt_stage *s, uint8_t prev, uint8_t cur)
+LT_HOT static int match(const lt_stage *s, uint8_t prev, uint8_t cur)
 {
     uint32_t rose = (uint8_t)(~prev & cur);
     uint32_t fell = (uint8_t)(prev & ~cur);
@@ -40,7 +40,7 @@ static int match(const lt_stage *s, uint8_t prev, uint8_t cur)
 }
 
 /* Begin waiting for stage k; `prev`/`cur` are the samples around the moment it starts. */
-static void enter_stage(lt_engine *e, uint32_t k, uint8_t prev, uint8_t cur)
+LT_HOT static void enter_stage(lt_engine *e, uint32_t k, uint8_t prev, uint8_t cur)
 {
     const lt_stage *s = &e->t.stage[k];
     e->stage = k;
@@ -60,7 +60,7 @@ void lt_engine_reset(lt_engine *e, const lt_trigger *t, uint64_t start_index)
     e->stage_start = start_index;
 }
 
-static int hit(lt_engine *e, const lt_stage *s, uint8_t prev, uint8_t cur, uint64_t i)
+LT_HOT static int hit(lt_engine *e, const lt_stage *s, uint8_t prev, uint8_t cur, uint64_t i)
 {
     if (s->kind == LT_MATCH) {
         int m = match(s, prev, cur);
@@ -83,7 +83,7 @@ static int hit(lt_engine *e, const lt_stage *s, uint8_t prev, uint8_t cur, uint6
     return 0;
 }
 
-static int step(lt_engine *e, uint8_t prev, uint8_t cur, uint64_t i)
+LT_HOT static int step(lt_engine *e, uint8_t prev, uint8_t cur, uint64_t i)
 {
     const lt_stage *s = &e->t.stage[e->stage];
     if (e->stage > 0 && s->within && i - e->stage_start > s->within) {
@@ -102,7 +102,30 @@ static int step(lt_engine *e, uint8_t prev, uint8_t cur, uint64_t i)
     return 0;
 }
 
-int lt_engine_feed(lt_engine *e, const uint8_t *samples, size_t n)
+typedef uint32_t __attribute__((may_alias)) word_alias;
+
+/* Index of the first sample at or after j that differs from v (or n). */
+LT_HOT static size_t skip_run(const uint8_t *s, size_t j, size_t n, uint8_t v)
+{
+    while (j < n && ((uintptr_t)(s + j) & 3u) && s[j] == v)
+        j++;
+    if (j < n && s[j] == v) {
+        uint32_t rep = v * 0x01010101u;
+        while (j + 16 <= n) {
+            const word_alias *w = (const word_alias *)(s + j);
+            if (w[0] != rep || w[1] != rep || w[2] != rep || w[3] != rep)
+                break;
+            j += 16;
+        }
+        while (j + 4 <= n && *(const word_alias *)(s + j) == rep)
+            j += 4;
+        while (j < n && s[j] == v)
+            j++;
+    }
+    return j;
+}
+
+LT_HOT int lt_engine_feed(lt_engine *e, const uint8_t *samples, size_t n)
 {
     if (e->fired)
         return 1;
@@ -134,8 +157,10 @@ int lt_engine_feed(lt_engine *e, const uint8_t *samples, size_t n)
         uint8_t cur = samples[k];
         if (cur == prev) {
             /* A repeated sample can only change state the first time. */
-            if (e->steady)
+            if (e->steady) {
+                k = skip_run(samples, k + 1, n, prev) - 1;
                 continue;
+            }
             e->steady = 1;
         } else {
             e->steady = 0;

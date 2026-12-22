@@ -36,6 +36,7 @@ target_include_directories(pi_logic_pico PRIVATE ${C_DIR} ${CJSON_DIR})
 target_compile_definitions(pi_logic_pico PRIVATE
   PICO_STDIO_DEFAULT_CRLF=0
   LT_BOARD="${PICO_BOARD}"
+  LT_HOT_IN_RAM=1
   PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=0
 )
 target_link_libraries(pi_logic_pico pico_stdlib hardware_pio hardware_dma hardware_clocks hardware_pwm)
