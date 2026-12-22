@@ -53,8 +53,8 @@ SQUARE = {'channel': 0, 'period': 100, 'high': 50}   # 10 kHz at 1 MHz
 def test_reports_front_end_config(bench):
     assert_that(bench.analyzer.config(), has_entries({
         'front_end': 'linux-sim', 'pins': [2, 3, 4, 5, 6, 7, 8, 9], 'channels': 8,
-        'actual_rate_hz': 1_000_000, 'max_rate_hz': 25_000_000, 'buffer_samples': 131072,
-        'max_capture_samples': 114688,
+        'actual_rate_hz': 1_000_000, 'max_rate_hz': 75_000_000, 'buffer_samples': 393216,
+        'max_capture_samples': 344064,
     }))
 
 
@@ -66,7 +66,7 @@ def test_pins_must_be_consecutive(bench):
 
 def test_rejects_rate_above_max_and_pins_too_high(bench):
     with pytest.raises(LogicAnalyzerError):
-        bench.analyzer.configure(sample_rate_hz=50_000_000)
+        bench.analyzer.configure(sample_rate_hz=100_000_000)
     with pytest.raises(LogicAnalyzerError, match='first_pin'):
         bench.analyzer.configure(pins=[20, 21])
 
@@ -121,7 +121,7 @@ def test_timeout_reports_failure(bench):
 
 
 def test_overrun_when_search_falls_behind(bench):
-    bench.signal(waves=[SQUARE], step=200_000)
+    bench.signal(waves=[SQUARE], step=500_000)
     bench.analyzer.arm('xr')
     bench.wait()
     assert_that(bench.failed[0], equal_to(
@@ -130,8 +130,11 @@ def test_overrun_when_search_falls_behind(bench):
 
 def test_status_while_armed(bench):
     bench.signal(waves=[SQUARE])
-    bench.analyzer.arm([{'match': 'r'}, {'match': 'xr'}])
-    status = bench.analyzer.status()
+    bench.analyzer.arm([{'match': 'r'}, {'match': 'xr'}], pre_samples=0)
+    for _ in range(100):   # the first rising edge comes within a few polls
+        status = bench.analyzer.status()
+        if status['trigger_stage'] == 1:
+            break
     assert_that(status, has_entries({'state': 'armed', 'trigger_stage': 1}))
     bench.analyzer.stop()
     assert_that(bench.analyzer.status()['state'], equal_to('idle'))

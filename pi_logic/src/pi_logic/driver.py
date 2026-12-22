@@ -76,7 +76,7 @@ class LogicAnalyzerDriver(DeviceDriver):
 
         Args:
             pins: GPIO numbers for channels 0 upwards, 1 to 8 of them; consecutive with a Pico front end
-            sample_rate_hz: Samples per second, up to max_rate_hz from get_config (25 MHz on a Pico)
+            sample_rate_hz: Samples per second, up to max_rate_hz from get_config (75 MHz on a Pico 2)
             buffer_samples: Ring length; only adjustable without a Pico
         """
         try:

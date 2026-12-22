@@ -1,14 +1,15 @@
-# pi_logic front end: Raspberry Pi Pico W (RP2040) firmware.
+# pi_logic front end: Raspberry Pi Pico 2 (RP2350) firmware.
 #
 #   export PICO_SDK_PATH=...    # https://github.com/raspberrypi/pico-sdk 2.x
 #   cmake -S pi_logic/pico -B build/pico && cmake --build build/pico
 #
-# Produces build/pico/pi_logic_pico.uf2. PICO_BOARD defaults to pico_w; the
-# firmware does not use the wireless chip, so pico and pico2 also work.
+# Produces build/pico/pi_logic_pico.uf2. PICO_BOARD defaults to pico2. The
+# firmware uses no wireless or board-specific parts, so -DPICO_BOARD=pico_w and
+# -DPICO_BOARD=pico (RP2040) build too, with a smaller ring and 25 MHz maximum.
 cmake_minimum_required(VERSION 3.13)
 
 if(NOT DEFINED PICO_BOARD)
-  set(PICO_BOARD pico_w)
+  set(PICO_BOARD pico2)
 endif()
 
 if(NOT DEFINED ENV{PICO_SDK_PATH})

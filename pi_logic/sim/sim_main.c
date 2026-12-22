@@ -19,10 +19,10 @@
 #include "cJSON.h"
 #include "lt_session.h"
 
-#define RING 131072
+#define RING (384 * 1024)   /* as on the Pico 2 */
 #define MAX_WAVES 8
 #define MAX_PULSES 32
-#define SYS_HZ 125000000u
+#define SYS_HZ 150000000u
 
 typedef struct { uint32_t ch, period, high, phase; } wave;
 typedef struct { uint32_t ch; uint64_t at, width; } pulse;
@@ -153,7 +153,7 @@ int main(void)
     static const lt_hw hw = {
         .start = hw_start, .stop = hw_stop, .total = hw_total, .now_ms = hw_now_ms,
         .write = hw_write, .ring = ring, .ring_len = RING, .sys_hz = SYS_HZ,
-        .min_clkdiv = 5, .max_first_pin = 15, .board = "linux-sim", .ctx = NULL,
+        .min_clkdiv = 2, .max_first_pin = 15, .board = "linux-sim", .ctx = NULL,
     };
     lt_session_init(&session, &hw);
 

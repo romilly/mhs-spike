@@ -15,7 +15,7 @@ Linux against the real Device Connect packages and the MCP bridge. Its Pico 2 W 
 firmware builds but hasn't been run on a board yet.
 
 The third experiment, in [pi_logic/](pi_logic/README.md), is an 8-channel logic analyzer.
-A Pico W samples by PIO and DMA at up to 25 MHz and runs a trigger engine with pattern,
+A Pico 2 samples by PIO and DMA at up to 75 MHz into a 384 KB ring and runs a trigger engine with pattern,
 edge, sequence and pulse-width triggers. A Pi Zero 2 W talks to the Pico over USB and runs
 a Device Connect driver that lets Claude set triggers and read captures. Its logic is tested
 on Linux, including the firmware's protocol code run against a simulated signal. The

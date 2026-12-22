@@ -1,13 +1,14 @@
 /*
- * pi_logic front end for the Raspberry Pi Pico W (RP2040).
+ * pi_logic front end for the Raspberry Pi Pico 2 (also builds for Pico W and Pico).
  *
  * One PIO state machine samples 8 consecutive GPIOs (default GP2-GP9) every
  * clkdiv system clocks. A DMA channel moves the samples, four per word, into
- * a 128 KB ring. When it reaches the end, a second DMA channel writes the
- * ring's start address back into the first one's trigger register, so the
- * ring is refilled forever with no CPU involvement and no gaps (the joined
- * 8-word PIO FIFO covers the restart). An interrupt at the end of each lap
- * counts laps, so the sample count since start is exact.
+ * a ring (128 KB on the RP2040, 384 KB on the RP2350). When it reaches the
+ * end, a second DMA channel writes the ring's start address back into the
+ * first one's trigger register, so the ring is refilled forever with no CPU
+ * involvement and no gaps (the joined 8-word PIO FIFO covers the restart).
+ * An interrupt at the end of each lap counts laps, so the sample count since
+ * start is exact. Nothing here uses the Pico W's wireless chip.
  *
  * The main loop reads command lines from USB and runs lt_session_poll, which
  * feeds new samples to the trigger engine. The engine skips runs of identical
@@ -30,9 +31,14 @@
 #include "lt_capture.pio.h"
 #include "lt_session.h"
 
-#define RING_BYTES (128 * 1024)
-#define MAX_RATE_HZ 25000000u
-/* GP23-25 and GP29 belong to the wireless chip on a Pico W. */
+#if PICO_RP2350
+#define RING_BYTES (384 * 1024)   /* RP2350 has 520 KB of SRAM */
+#define MAX_RATE_HZ 75000000u     /* 150 MHz / 2 */
+#else
+#define RING_BYTES (128 * 1024)   /* RP2040 has 264 KB */
+#define MAX_RATE_HZ 25000000u     /* 125 MHz / 5: the M0+ can't search much faster */
+#endif
+/* GP23-25 and GP29 are taken by the wireless chip (Pico W) or power and LED (Pico, Pico 2). */
 #define MAX_FIRST_PIN 15u
 
 static uint8_t ring[RING_BYTES] __attribute__((aligned(4)));
