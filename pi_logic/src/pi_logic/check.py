@@ -2,8 +2,13 @@
 
     ~/.venv/bin/python -m pi_logic.check [--port /dev/ttyACM0] [--rate 10000000]
 
-talks to a Pico front end and prints its info, a summary of each channel and
-a timeline of the latest samples.
+talks to a Pico front end and prints its info, a wiring table, a summary of
+each channel and a timeline of the latest samples.
+
+    ~/.venv/bin/python -m pi_logic.check --test-signal
+
+also drives a 1 kHz, 25% duty square wave on GP0 (wire GP0 to GP2 first, and
+nothing else to GP0), then checks a capture of it and three triggers.
 
     sudo ~/.venv/bin/python -m pi_logic.check --direct [--rate 1000000]
 
@@ -12,6 +17,7 @@ sample rate (from the DMA write position against the wall clock).
 """
 import argparse
 import json
+import queue
 import time
 
 from pi_logic import formats
@@ -22,7 +28,9 @@ def check_pico(args):
     from pi_logic.pico_link import PicoLink
 
     pins = [int(x) for x in args.pins.split(',')] if args.pins else None
-    analyzer = PicoAnalyzer(PicoLink.open_serial(args.port), sample_rate_hz=args.rate or 10_000_000)
+    results = queue.Queue()
+    analyzer = PicoAnalyzer(PicoLink.open_serial(args.port), sample_rate_hz=args.rate or 10_000_000,
+                            on_complete=results.put, on_failed=results.put)
     try:
         if pins:
             analyzer.configure(pins=pins)
@@ -33,8 +41,79 @@ def check_pico(args):
         time.sleep(0.05)
         capture = analyzer.snapshot()
         report(capture)
+        if args.test_signal:
+            check_test_signal(analyzer, results)
     finally:
         analyzer.close()
+
+
+def check_test_signal(analyzer, results, freq=1000, duty=0.25, out_pin=0,
+                      allow_capture_pin=False):
+    """Capture the Pico's own square wave through a jumper and test triggers on it."""
+    from pi_logic.analyzer import Capture
+
+    ch = 0
+    print(f'\n--- test signal: {freq} Hz, {duty:.0%} high on GP{out_pin}; '
+          f'jumper it to GP{analyzer.pins[ch]} (channel {ch}) ---')
+    analyzer.test_signal(freq, pin=out_pin, duty=duty, allow_capture_pin=allow_capture_pin)
+    period_us = 1e6 / freq
+    high_us = period_us * duty
+    pre = int(1.5 * period_us * analyzer.actual_rate_hz / 1e6)   # 1.5 periods before the trigger
+    ok_all = True
+
+    def rising_at_trigger(cap):
+        return (cap.samples[cap.trigger_index] & 1, cap.samples[cap.trigger_index - 1] & 1) == (1, 0)
+
+    def capture_with(trigger, label, post=None):
+        analyzer.arm(trigger, pre_samples=pre, post_samples=post, timeout_s=2)
+        try:
+            result = results.get(timeout=10)
+        except queue.Empty:
+            result = 'no event from the Pico'
+        if not isinstance(result, Capture):
+            print(f'FAIL {label}: {result}')
+            return None
+        return result
+
+    def verdict(ok, label, detail):
+        nonlocal ok_all
+        ok_all &= ok
+        print(f'{"PASS" if ok else "FAIL"} {label}: {detail}')
+
+    try:
+        cap = capture_with('r', 'rising-edge trigger')
+        if cap:
+            s = formats.summary(cap, channels=[ch])['channels'][0]
+            freq_ok = s['frequency_hz'] and abs(s['frequency_hz'] - freq) < freq * 0.01
+            duty_ok = abs(s['high_fraction'] - duty) < 0.02
+            edge_ok = rising_at_trigger(cap)
+            verdict(bool(freq_ok and duty_ok and edge_ok), 'rising-edge trigger',
+                    f"frequency {s['frequency_hz']} Hz, high {s['high_fraction']:.1%}, "
+                    f'edge at trigger sample: {edge_ok}')
+            print(formats.text(cap, channels=[ch], width=100)['timeline'])
+        cap = capture_with([{'match': 'r', 'count': 5}], 'fifth rising edge', post=100)
+        if cap:
+            verdict(rising_at_trigger(cap), 'count trigger (5th rise)',
+                    f'fired on a rising edge: {rising_at_trigger(cap)}')
+        cap = capture_with([{'pulse': {'channel': ch, 'level': 1, 'min_us': high_us * 0.9,
+                                       'max_us': high_us * 1.1}}], 'pulse-width trigger', post=100)
+        if cap:
+            e = formats.edges(cap, start=0, count=cap.trigger_index + 1, channels=[ch])['channels'][0]
+            width = -e['edges_us'][-2] if len(e['edges_us']) >= 2 else None
+            ok = width is not None and abs(width - high_us) < high_us * 0.1
+            verdict(ok, 'pulse-width trigger', f'fired at the end of a {width} us high pulse '
+                    f'(expected {high_us:.0f} us)')
+        analyzer.arm([{'pulse': {'channel': ch, 'level': 1, 'max_us': high_us / 2}}],
+                     pre_samples=100, post_samples=100, timeout_s=0.5)
+        try:
+            result = results.get(timeout=5)
+        except queue.Empty:
+            result = None
+        verdict(isinstance(result, str) and 'timeout' in result, 'no false glitch trigger',
+                'timed out as expected' if isinstance(result, str) else f'got {result!r}')
+    finally:
+        analyzer.test_signal(0, pin=out_pin)
+    print('\nall test-signal checks passed' if ok_all else '\nsome test-signal checks failed')
 
 
 def check_direct(args):
@@ -98,6 +177,8 @@ def report(capture):
 def main(argv=None):
     p = argparse.ArgumentParser(description='pi_logic hardware check')
     p.add_argument('--direct', action='store_true', help="check the Pi's DMA sampler, no Pico")
+    p.add_argument('--test-signal', action='store_true',
+                   help='drive 1 kHz on GP0 (jumper it to GP2) and check captures and triggers')
     p.add_argument('--port', help='Pico serial port (default: find it)')
     p.add_argument('--rate', type=int)
     p.add_argument('--pins', help='comma-separated GPIOs')

@@ -36,8 +36,7 @@ def test_advertises_its_rpcs_and_events(rig):
     caps = rig.driver.capabilities
     assert_that(sorted(f.name for f in caps.functions), equal_to(
         ['arm', 'configure', 'get_capture', 'get_config', 'get_status', 'read_pins', 'run',
-         'snapshot',
-         'stop']))
+         'snapshot', 'stop', 'test_signal']))
     assert_that(sorted(e.name for e in caps.events),
                 equal_to(['capture_complete', 'capture_failed']))
 

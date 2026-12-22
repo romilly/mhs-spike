@@ -110,6 +110,23 @@ class PicoAnalyzer:
                 'levels': {f'gpio{self.first_pin + ch}': reply['levels'] >> ch & 1
                            for ch in range(self.channels)}}
 
+    def test_signal(self, freq_hz=1000, pin=0, duty=0.5, allow_capture_pin=False):
+        """Drive a square wave on a Pico pin (freq_hz 0 stops it).
+
+        The pin becomes an output, so nothing else may drive it. Capture pins
+        are refused unless allow_capture_pin, since they are usually wired to
+        the circuit under test.
+        """
+        pin = int(pin)
+        if freq_hz and pin in self.pins and not allow_capture_pin:
+            raise LogicAnalyzerError(
+                f'GPIO {pin} is a capture pin and may be wired to a circuit; pick another pin '
+                'and jumper it to a capture pin, or pass allow_capture_pin')
+        if freq_hz and not 0 < duty < 1:
+            raise LogicAnalyzerError('duty must be between 0 and 1')
+        reply = self._req('testsignal', pin=pin, freq_hz=int(round(freq_hz)), duty=duty)
+        return {k: reply[k] for k in ('pin', 'freq_hz', 'duty') if k in reply}
+
     # ---- control ----
 
     def arm(self, trigger='', pre_samples=None, post_samples=None, timeout_s=None):

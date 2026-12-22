@@ -11,6 +11,8 @@
  *   {"cmd":"info"}
  *   {"cmd":"configure","rate_hz":N,"first_pin":P,"pull":"none"|"up"|"down"}
  *   {"cmd":"pins"}                 read the 8 input pins now, bypassing PIO
+ *   {"cmd":"testsignal","pin":0,"freq_hz":1000,"duty":0.5}
+ *                                  drive a square wave on pin (freq_hz 0 = off)
  *   {"cmd":"arm","pre":N,"post":N,"timeout_ms":N,"stages":[...]}
  *       stages are in samples: {"match":"xr","count":1,"within":0} or
  *       {"pulse":{"channel":0,"level":1,"min":5,"max":20,"outside":false},...}
@@ -40,6 +42,14 @@ typedef struct {
     void (*setup_pins)(void *ctx, uint32_t first_pin, uint32_t pull);
     /* Current levels of those 8 pins, bit n = first_pin + n. */
     uint32_t (*read_pins)(void *ctx, uint32_t first_pin);
+    /*
+     * Drive a square wave of freq_hz with duty_permille high time on pin, or
+     * stop it (freq_hz 0). Returns 0 and the achieved frequency, or -1 if the
+     * pin or frequency can't be used. While it runs, setup_pins leaves the
+     * pin alone, so it may also be one of the capture pins.
+     */
+    int (*test_signal)(void *ctx, uint32_t pin, uint32_t freq_hz, uint32_t duty_permille,
+                       double *actual_hz);
     /* Samples written to the ring since start. */
     uint64_t (*total)(void *ctx);
     uint32_t (*now_ms)(void *ctx);

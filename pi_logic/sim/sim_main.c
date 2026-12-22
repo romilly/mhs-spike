@@ -29,6 +29,8 @@ typedef struct { uint32_t ch; uint64_t at, width; } pulse;
 
 static uint8_t ring[RING];
 static uint32_t sim_pull;   /* undriven channels read 1 with a pull-up, else 0 */
+static struct { int pin; double freq, duty; } test_sig = {-1, 0, 0};
+static uint32_t sim_first_pin = 2;
 static struct {
     int running;
     uint64_t total;
@@ -48,7 +50,16 @@ static uint8_t sample_at(uint64_t i)
         driven |= (uint8_t)(1u << sim.waves[k].ch);
     for (int k = 0; k < sim.npulses; k++)
         driven |= (uint8_t)(1u << sim.pulses[k].ch);
+    int test_ch = test_sig.pin - (int)sim_first_pin;
+    int test_on = test_sig.pin >= 0 && test_ch >= 0 && test_ch < 8;
+    if (test_on)
+        driven |= (uint8_t)(1u << test_ch);
     uint8_t v = sim_pull == LT_PULL_UP ? (uint8_t)~driven : 0;
+    if (test_on && sim.clkdiv) {
+        double t = (double)i * sim.clkdiv / SYS_HZ * test_sig.freq;
+        if (t - (double)(uint64_t)t < test_sig.duty)
+            v |= (uint8_t)(1u << test_ch);
+    }
     for (int k = 0; k < sim.nwaves; k++) {
         const wave *w = &sim.waves[k];
         if (w->period && (i + w->phase) % w->period < w->high)
@@ -73,8 +84,28 @@ static void hw_start(void *ctx, uint32_t clkdiv, uint32_t first_pin)
 
 static void hw_setup_pins(void *ctx, uint32_t first_pin, uint32_t pull)
 {
-    (void)ctx; (void)first_pin;
+    (void)ctx;
+    sim_first_pin = first_pin;
     sim_pull = pull;
+}
+
+static int hw_test_signal(void *ctx, uint32_t pin, uint32_t freq_hz, uint32_t duty_permille,
+                          double *actual_hz)
+{
+    (void)ctx;
+    if (pin > 28 || freq_hz > SYS_HZ / 4)
+        return -1;
+    if (freq_hz == 0) {
+        if (test_sig.pin == (int)pin)
+            test_sig.pin = -1;
+        *actual_hz = 0;
+        return 0;
+    }
+    test_sig.pin = (int)pin;
+    test_sig.freq = freq_hz;
+    test_sig.duty = duty_permille / 1000.0;
+    *actual_hz = freq_hz;
+    return 0;
 }
 
 static uint32_t hw_read_pins(void *ctx, uint32_t first_pin)
@@ -169,7 +200,8 @@ int main(void)
 {
     static lt_session session;
     static const lt_hw hw = {
-        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins, .total = hw_total, .now_ms = hw_now_ms,
+        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins,
+        .test_signal = hw_test_signal, .total = hw_total, .now_ms = hw_now_ms,
         .write = hw_write, .ring = ring, .ring_len = RING, .sys_hz = SYS_HZ,
         .min_clkdiv = 2, .max_first_pin = 15, .board = "linux-sim", .ctx = NULL,
     };

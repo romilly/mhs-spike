@@ -7,7 +7,7 @@
 #include "cJSON.h"
 #include "lt_rle.h"
 
-#define PROTOCOL_VERSION 2
+#define PROTOCOL_VERSION 3
 #define DEFAULT_CLKDIV_RATE 10000000u
 #define DEFAULT_FIRST_PIN 2u
 
@@ -187,6 +187,28 @@ static void reply_config(lt_session *s, const char *id)
                  "\"pull\":\"%s\"}",
               id, rate_hz(s), (unsigned)s->clkdiv, (unsigned)s->first_pin,
               pull_names[s->pull]);
+}
+
+static void cmd_testsignal(lt_session *s, const cJSON *cmd, const char *id)
+{
+    uint32_t pin, freq;
+    const cJSON *dj = cJSON_GetObjectItemCaseSensitive(cmd, "duty");
+    double duty = cJSON_IsNumber(dj) ? dj->valuedouble : 0.5;
+    if (get_u32(cmd, "pin", 0, &pin) || get_u32(cmd, "freq_hz", 1000, &freq)
+        || duty <= 0.0 || duty >= 1.0) {
+        reply_error(s, id, "bad pin, freq_hz or duty (0 < duty < 1)");
+        return;
+    }
+    double actual = 0;
+    if (s->hw->test_signal(s->hw->ctx, pin, freq, (uint32_t)(duty * 1000 + 0.5), &actual) != 0) {
+        reply_error(s, id, "can't drive that pin or frequency");
+        return;
+    }
+    if (freq == 0)
+        send_line(s, "{%s\"ok\":true,\"pin\":%u,\"freq_hz\":0}", id, (unsigned)pin);
+    else
+        send_line(s, "{%s\"ok\":true,\"pin\":%u,\"freq_hz\":%.3f,\"duty\":%.3f}", id,
+                  (unsigned)pin, actual, duty);
 }
 
 static void cmd_pins(lt_session *s, const char *id)
@@ -395,6 +417,8 @@ void lt_session_handle(lt_session *s, const char *line)
         cmd_read(s, id);
     else if (!strcmp(c, "pins"))
         cmd_pins(s, id);
+    else if (!strcmp(c, "testsignal"))
+        cmd_testsignal(s, cmd, id);
     else
         reply_error(s, id, "unknown cmd");
     cJSON_Delete(cmd);

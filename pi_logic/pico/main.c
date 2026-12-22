@@ -24,6 +24,7 @@
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "hardware/pio.h"
+#include "hardware/pwm.h"
 #include "pico/stdio/driver.h"
 #include "pico/stdio_usb.h"
 #include "pico/stdlib.h"
@@ -100,10 +101,62 @@ static void hw_stop(void *ctx)
     dma_hw->ints0 = 1u << cap.data_ch;
 }
 
+static int test_pin = -1;
+
+static int usable_pin(uint32_t pin)
+{
+    return pin <= 22 || (pin >= 26 && pin <= 28);
+}
+
+static int hw_test_signal(void *ctx, uint32_t pin, uint32_t freq_hz, uint32_t duty_permille,
+                          double *actual_hz)
+{
+    (void)ctx;
+    if (!usable_pin(pin))
+        return -1;
+    if (freq_hz == 0) {
+        if (test_pin == (int)pin) {
+            pwm_set_enabled(pwm_gpio_to_slice_num(pin), false);
+            gpio_init(pin);
+            gpio_set_dir(pin, GPIO_IN);
+            test_pin = -1;
+        }
+        *actual_hz = 0;
+        return 0;
+    }
+    uint32_t sys = clock_get_hz(clk_sys);
+    if (freq_hz > sys / 4)
+        return -1;
+    uint32_t total = sys / freq_hz;            /* clocks per period */
+    uint32_t div = (total + 65535) / 65536;    /* whole divider so wrap fits 16 bits */
+    if (div < 1)
+        div = 1;
+    if (div > 255)
+        return -1;                             /* below about 8 Hz */
+    uint32_t top = total / div;
+    if (top < 2)
+        return -1;
+    if (test_pin >= 0 && test_pin != (int)pin)
+        hw_test_signal(ctx, (uint32_t)test_pin, 0, 0, actual_hz);
+    uint slice = pwm_gpio_to_slice_num(pin);
+    pwm_config c = pwm_get_default_config();
+    pwm_config_set_clkdiv_int(&c, div);
+    pwm_config_set_wrap(&c, top - 1);
+    pwm_init(slice, &c, false);
+    pwm_set_gpio_level(pin, (top * duty_permille + 500) / 1000);
+    gpio_set_function(pin, GPIO_FUNC_PWM);
+    pwm_set_enabled(slice, true);
+    test_pin = (int)pin;
+    *actual_hz = (double)sys / div / top;
+    return 0;
+}
+
 static void hw_setup_pins(void *ctx, uint32_t first_pin, uint32_t pull)
 {
     (void)ctx;
     for (uint32_t p = first_pin; p < first_pin + 8; p++) {
+        if ((int)p == test_pin)
+            continue;   /* the PWM drives it; PIO still reads the pad */
         gpio_init(p);               /* SIO input; on the RP2350 also clears pad isolation */
         gpio_set_dir(p, GPIO_IN);
         gpio_set_input_enabled(p, true);
@@ -194,7 +247,8 @@ int main(void)
     uint32_t sys_hz = clock_get_hz(clk_sys);
     static lt_hw hw;
     hw = (lt_hw){
-        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins, .total = hw_total, .now_ms = hw_now_ms,
+        .start = hw_start, .stop = hw_stop, .setup_pins = hw_setup_pins, .read_pins = hw_read_pins,
+        .test_signal = hw_test_signal, .total = hw_total, .now_ms = hw_now_ms,
         .write = hw_write, .ring = ring, .ring_len = RING_BYTES, .sys_hz = sys_hz,
         .min_clkdiv = (sys_hz + MAX_RATE_HZ - 1) / MAX_RATE_HZ,
         .max_first_pin = MAX_FIRST_PIN, .board = LT_BOARD, .ctx = NULL,

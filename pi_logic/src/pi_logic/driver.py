@@ -131,6 +131,24 @@ class LogicAnalyzerDriver(DeviceDriver):
         except LogicAnalyzerError as e:
             return _error(e)
 
+    @rpc(labels=WRITE)
+    async def test_signal(self, freq_hz: float = 1000, pin: int = 0, duty: float = 0.5,
+                          allow_capture_pin: bool = False) -> dict:
+        """Drive a square wave on a spare Pico pin, to jumper to a capture pin for testing (Pico only).
+
+        Args:
+            freq_hz: Frequency, about 8 Hz up to a quarter of the Pico's clock; 0 stops it
+            pin: GPIO to drive. It becomes an output: only use a pin nothing else drives
+            duty: Fraction of each period spent high, between 0 and 1
+            allow_capture_pin: Allow driving one of the capture pins directly (no jumper), only if nothing is wired to it
+        """
+        if not hasattr(self.analyzer, 'test_signal'):
+            return _error('test_signal needs a Pico front end')
+        try:
+            return {'ok': True, **self.analyzer.test_signal(freq_hz, pin, duty, allow_capture_pin)}
+        except LogicAnalyzerError as e:
+            return _error(e)
+
     @rpc(labels=READ)
     async def get_status(self) -> dict:
         """Return idle, running, armed or triggered, and whether a capture is ready."""
